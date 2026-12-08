@@ -1,6 +1,6 @@
 # SimuCity AI — Development Status
 
-Last Updated: 2026-12-06
+Last Updated: 2026-12-08
 
 ## Phase Summary
 
@@ -9,13 +9,136 @@ Last Updated: 2026-12-06
 | Phase 1 | Foundation | **Completed & Verified** | Monorepo, FastAPI service, Express backend, React Vite frontend, PostgreSQL 18 + PostGIS 3.7.0 schema, migrations, seeds, and live `/api/health` verified. |
 | Phase 2 | Authentication & Dashboard | **Completed & Verified** | JWT auth, bcrypt hashing, 4 RBAC roles, audit logging, Login/Register/Profile UI, protected routes, and real PostgreSQL Dashboard. |
 | Phase 3 | Digital City & 2D Map | **Completed & Verified** | Deterministic virtual city generator, bounded OSMnx importer, PostGIS persistence, GeoJSON `/api/cities/:id/map`, and interactive Leaflet 2D map. |
-| Phase 4 | Infrastructure Management | **Ready to Start** | Next phase. |
-| Phase 5 | Traffic Simulation Engine | Pending | — |
-| Phase 6 | Energy & Accessibility | Pending | — |
-| Phase 7 | Multi-Agent AI | Pending | — |
-| Phase 8 | Scenario Engine | Pending | — |
-| Phase 9 | 3D Visualization (CesiumJS) | Pending | — |
-| Phase 10 | Reports & Finalization | Pending | — |
+| Phase 4 | Infrastructure Management | **Completed & Verified** | PostGIS-backed inventory CRUD, ownership/RBAC validation, 2D map layers, and management UI. |
+| Phase 5 | Traffic Simulation Engine | **Completed & Verified** | NetworkX simulation, synthetic vehicle movement, congestion metrics, queue estimates, and signal comparison. |
+| Phase 6 | Energy & Accessibility | **Pending** | Not started; Phase 5 was the stopping point. |
+| Phase 7 | Multi-Agent AI | **Pending** | Not started in this development pass. |
+| Phase 8 | Scenario Engine | **Pending** | Not started in this development pass. |
+| Phase 9 | 3D Visualization (CesiumJS) | **Pending** | Not started in this development pass. |
+| Phase 10 | Reports & Finalization | **Pending** | Not started in this development pass. |
+
+---
+
+## Map and Gateway Repair (2026-12-08)
+
+- **Root causes**:
+  - The 2D map used the public `tile.openstreetmap.org` endpoint, which is blocked in this browser environment.
+  - PostgreSQL had zero city records, so the city dropdown correctly reported "No cities available."
+  - Frontend API/socket defaults used hardcoded `localhost` URLs, which are unreliable in browser-forwarded Codespaces environments.
+- **Changes**:
+  - Replaced the map tile endpoint with configurable CARTO light tiles in `Map2DPage.tsx`.
+  - Added tile attribution, an errorTileUrl fallback, and a single visible tile-error notice without retry loops.
+  - Added `VITE_MAP_TILE_URL` and `VITE_MAP_TILE_ATTRIBUTION` environment variables.
+  - API requests now default to `/api`; Socket.IO now defaults to the current browser origin.
+  - Added Vite `/socket.io` WebSocket proxying.
+  - Socket.IO reconnection and health polling were added to the system context.
+  - City loading now includes loading/error states and a proper empty state.
+  - Shared ownerless demo cities are included in authenticated non-admin city listings.
+  - Applied migration `005_demo_city.sql`, seeding a real Metroville PostGIS city with zones, roads, intersections, buildings, facilities, utilities, signals, and a baseline scenario.
+- **Live verification**:
+  - CARTO tile endpoint: HTTP 200.
+  - Database: 1 demo city, 5 roads and complete seeded infrastructure.
+  - Authenticated city API: 1 city returned.
+  - Authenticated GeoJSON map API: zones 1, roads 5, intersections 4, buildings 3, facilities 3, utilities 2, signals 2.
+  - Backend health: database, PostGIS, and Python service reachable.
+  - Socket.IO: live WebSocket handshake succeeded.
+- **Test verification**:
+  - Backend: 14 tests passed.
+  - Frontend: 6 tests passed and production build succeeded.
+  - Python: 14 tests passed.
+- **Remaining limitation**:
+  - Production deployments must configure API/socket URLs and a reverse proxy if ports are not exposed through the frontend origin.
+
+---
+
+## Completed in Phase 5 (2026-12-08)
+
+- **Python traffic engine**:
+  - Builds a NetworkX directed graph from persisted roads and intersections.
+  - Applies road direction, status, length, speed, capacity, and lane count.
+  - Supports closed-road edges, disconnected components, normal/peak/increased-demand profiles, and configurable duration.
+  - Moves synthetic vehicles through shortest paths and records travel time, waiting time, average speed, road utilization, queue length, congestion, and timeline volume.
+  - Provides explainable queue-and-volume-based signal timing comparisons. This is a prototype heuristic, not real-world optimality.
+- **Database**:
+  - Applied `004_phase5_traffic.sql`.
+  - Added `traffic_simulation_metrics` for persisted road-level traffic volumes, utilization, speed, queue length, and congestion.
+- **Backend**:
+  - `POST /api/traffic/simulations` queues an authenticated, city-owned traffic run.
+  - `GET /api/traffic/simulations/:cityId` lists traffic runs.
+  - `GET /api/traffic/simulations/run/:runId` retrieves status and persisted results.
+  - Zod validates duration, demand, profile, multiplier, scenario, and closed-road IDs.
+  - Simulation work executes asynchronously with `setImmediate`; PostgreSQL status transitions are `queued`, `running`, `completed`, or `failed`.
+- **Frontend**:
+  - Replaced the traffic placeholder with city selection, scenario configuration, duration/demand controls, async start/status workflow, Leaflet congestion overlay, Recharts timeline, road-level metrics, and baseline/optimized signal comparison.
+- **Files created or modified**:
+  - `simulation-service/app/traffic/engine.py`
+  - `simulation-service/app/api/simulations.py`
+  - `backend/src/validators/trafficValidators.ts`
+  - `backend/src/routes/platformRoutes.ts`
+  - `frontend/src/services/platformApi.ts`
+  - `frontend/src/pages/PlatformPage.tsx`
+  - `database/migrations/004_phase5_traffic.sql`
+  - `backend/tests/traffic.test.ts`
+  - `frontend/src/test/Traffic.test.tsx`
+  - `simulation-service/tests/test_engines.py`
+- **Methodology**:
+  - Discrete minute-by-minute synthetic demand.
+  - Vehicles are routed over the existing road graph using shortest travel-time paths.
+  - Congestion is derived from modeled edge utilization and capacity; road delays increase as utilization exceeds 75%.
+  - Queue estimates are heuristic and derived from lane count and excess utilization.
+  - Average speed is speed limit multiplied by an explainable congestion factor.
+- **Tests**:
+  - Backend: 14 tests passed.
+  - Frontend: 5 tests passed; production build succeeded.
+  - Python: 14 tests passed.
+- **Known limitations**:
+  - Traffic demand is synthetic and cannot represent real-world sensor or calibrated traffic.
+  - Signal optimization is an explainable heuristic, not a globally optimal or field-proven schedule.
+  - Vehicle movement is aggregated by minute and does not model individual vehicle queues continuously.
+  - SUMO integration is not included.
+
+---
+
+## Completed in Phase 4 (2026-12-08)
+
+- **Database**:
+  - Applied `003_infrastructure_indexes.sql`.
+  - Added lookup indexes for road, building, facility, utility, and traffic-signal status/type filtering.
+  - Existing normalized PostGIS tables and GIST geometry columns are used; no new `JSON` infrastructure storage was introduced.
+- **Backend APIs**:
+  - `GET /api/infrastructure/:cityId`
+  - `POST/PATCH/DELETE /api/roads/:id` and `POST /api/roads`
+  - `POST/PATCH/DELETE /api/intersections/:id`
+  - `POST/PATCH/DELETE /api/buildings/:id`
+  - `POST/PATCH/DELETE /api/facilities/:id`
+  - `POST/PATCH/DELETE /api/utilities/:id`
+  - `POST/PATCH/DELETE /api/traffic-signals/:id`
+  - Zod validation, `cities:write`/`cities:read` permissions, city ownership checks, and entity ownership checks.
+- **Frontend**:
+  - Infrastructure inventory now shows roads, intersections, buildings, facilities, utility assets, and traffic signals.
+  - Working quick-create and delete actions are implemented for each category.
+  - Roads can be closed through the management screen.
+  - The 2D map includes toggles and GeoJSON rendering for intersections, utilities, and traffic signals.
+- **Files created or modified**:
+  - `backend/src/validators/infrastructureValidators.ts`
+  - `backend/src/routes/platformRoutes.ts`
+  - `backend/tests/infrastructure.test.ts`
+  - `frontend/src/services/platformApi.ts`
+  - `frontend/src/pages/PlatformPage.tsx`
+  - `frontend/src/pages/Map2DPage.tsx`
+  - `frontend/src/types/city.ts`
+  - `frontend/src/test/Infrastructure.test.tsx`
+  - `backend/src/repositories/cityRepository.ts`
+  - `database/migrations/003_infrastructure_indexes.sql`
+  - `simulation-service/tests/test_engines.py`
+- **Tests**:
+  - Backend: 11 tests passed (`npm test`)
+  - Frontend: 4 tests passed and production build succeeded after the final rerun.
+  - Python: 11 tests passed.
+- **Known limitations**:
+  - Quick-create actions use deterministic demonstration coordinates near the selected city center.
+  - Full custom forms for every asset attribute are not implemented; management operations can be extended through the validated API.
+  - Road connectivity and disconnected-road validation remain simulation-adjacent and are not a substitute for a dedicated graph-edit validation workflow.
 
 ---
 

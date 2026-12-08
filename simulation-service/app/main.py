@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.api.health import router as health_router
 from app.api.geospatial import router as geospatial_router
+from app.api.simulations import router as simulations_router
 
 
 def create_app() -> FastAPI:
@@ -25,6 +26,7 @@ def create_app() -> FastAPI:
 
     application.include_router(health_router)
     application.include_router(geospatial_router)
+    application.include_router(simulations_router)
 
     @application.get("/", tags=["root"])
     async def root() -> dict:

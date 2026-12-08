@@ -9,6 +9,7 @@ import userRoutes from './routes/userRoutes';
 import dashboardRoutes from './routes/dashboardRoutes';
 import adminRoutes from './routes/adminRoutes';
 import cityRoutes from './routes/cityRoutes';
+import platformRoutes from './routes/platformRoutes';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 
 export function createApp() {
@@ -46,6 +47,7 @@ export function createApp() {
   app.use('/api/dashboard', dashboardRoutes);
   app.use('/api/admin', adminRoutes);
   app.use('/api/cities', cityRoutes);
+  app.use('/api', platformRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

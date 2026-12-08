@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { GeoJSON, MapContainer, TileLayer, useMapEvents } from 'react-leaflet';
+import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Layers, PlusCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -24,6 +25,13 @@ function MapClickHandler({
   return null;
 }
 
+const MAP_TILE_URL =
+  import.meta.env.VITE_MAP_TILE_URL || 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+const MAP_TILE_ATTRIBUTION =
+  import.meta.env.VITE_MAP_TILE_ATTRIBUTION ||
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>';
+const MAP_TILE_ERROR_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+
 export function Map2DPage() {
   const { hasPermission } = useAuth();
   const canWrite = hasPermission('cities:write');
@@ -35,27 +43,46 @@ export function Map2DPage() {
   const [selectedFeature, setSelectedFeature] = useState<Record<string, unknown> | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [addMode, setAddMode] = useState(false);
+  const [cityLoading, setCityLoading] = useState(true);
+  const [cityError, setCityError] = useState<string | null>(null);
+  const [mapError, setMapError] = useState<string | null>(null);
+  const [tileError, setTileError] = useState(false);
 
   const [layersVisible, setLayersVisible] = useState({
     zones: true,
     roads: true,
+    intersections: true,
     buildings: true,
     facilities: true,
+    utilities: true,
+    signals: true,
   });
 
   useEffect(() => {
-    void listCitiesApi({ limit: 50 }).then((res) => {
-      setCities(res.cities);
-      if (!selectedCityId && res.cities.length > 0) {
-        setSelectedCityId(res.cities[0].id);
-      }
-    });
-  }, [selectedCityId]);
+    setCityLoading(true);
+    setCityError(null);
+    void listCitiesApi({ limit: 50 })
+      .then((res) => {
+        setCities(res.cities);
+        if (!selectedCityId && res.cities.length > 0) {
+          setSelectedCityId(res.cities[0].id);
+        }
+      })
+      .catch((error) => {
+        setCityError(error?.response?.data?.error?.message || error.message || 'Unable to load cities');
+      })
+      .finally(() => setCityLoading(false));
+  }, []);
 
   const loadMap = async (cityId: string) => {
     if (!cityId) return;
-    const data = await getCityMapApi(cityId);
-    setMapData(data);
+    setMapError(null);
+    try {
+      const data = await getCityMapApi(cityId);
+      setMapData(data);
+    } catch (error: any) {
+      setMapError(error?.response?.data?.error?.message || error.message || 'Unable to load map infrastructure');
+    }
   };
 
   useEffect(() => {
@@ -105,13 +132,17 @@ export function Map2DPage() {
             aria-label="Select city"
             className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
           >
-            {cities.length === 0 && <option value="">No cities available</option>}
+            {cityLoading && <option value="">Loading cities...</option>}
+            {!cityLoading && cities.length === 0 && <option value="">No cities available</option>}
             {cities.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>
             ))}
           </select>
+
+          {cityError && <span className="text-xs text-red-400">{cityError}</span>}
+          {mapError && <span className="text-xs text-red-400">{mapError}</span>}
 
           <input
             type="text"
@@ -127,7 +158,7 @@ export function Map2DPage() {
             <Layers className="h-4 w-4 text-cyan-400" />
             Layers:
           </span>
-          {(['zones', 'roads', 'buildings', 'facilities'] as const).map((key) => (
+          {(['zones', 'roads', 'intersections', 'buildings', 'facilities', 'utilities', 'signals'] as const).map((key) => (
             <label key={key} className="inline-flex items-center gap-1.5 text-slate-300 capitalize cursor-pointer">
               <input
                 type="checkbox"
@@ -155,11 +186,17 @@ export function Map2DPage() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-4">
-        <div className="lg:col-span-3 h-[560px] overflow-hidden rounded-xl border border-slate-800">
+        <div className="relative lg:col-span-3 h-[560px] overflow-hidden rounded-xl border border-slate-800">
           <MapContainer key={selectedCityId || 'default'} center={center} zoom={13} className="h-full w-full">
             <TileLayer
-              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+              attribution={MAP_TILE_ATTRIBUTION}
+              url={MAP_TILE_URL}
+              errorTileUrl={MAP_TILE_ERROR_IMAGE}
+              eventHandlers={{
+                tileerror: () => {
+                  setTileError(true);
+                },
+              }}
             />
             <MapClickHandler enabled={addMode} onPick={(lat, lng) => void handleAddOnClick(lat, lng)} />
 
@@ -193,6 +230,19 @@ export function Map2DPage() {
                 }}
               />
             )}
+            {mapData && layersVisible.intersections && (
+              <GeoJSON
+                key={`intersections-${mapData.layers.intersections.features.length}-${searchTerm}`}
+                data={filterFeatures(mapData.layers.intersections) as never}
+                style={{ color: '#f59e0b', weight: 2, fillOpacity: 0.7 }}
+                pointToLayer={(_feature, latlng) =>
+                  new L.CircleMarker(latlng, { radius: 5, color: '#f59e0b', fillOpacity: 0.9 })
+                }
+                onEachFeature={(feature, layer) => {
+                  layer.on('click', () => setSelectedFeature(feature.properties || null));
+                }}
+              />
+            )}
             {mapData && layersVisible.facilities && (
               <GeoJSON
                 key={`facilities-${mapData.layers.facilities.features.length}-${searchTerm}`}
@@ -202,7 +252,38 @@ export function Map2DPage() {
                 }}
               />
             )}
+            {mapData && layersVisible.utilities && (
+              <GeoJSON
+                key={`utilities-${mapData.layers.utilities.features.length}-${searchTerm}`}
+                data={filterFeatures(mapData.layers.utilities) as never}
+                style={{ color: '#a78bfa', weight: 2, fillOpacity: 0.7 }}
+                pointToLayer={(_feature, latlng) =>
+                  new L.CircleMarker(latlng, { radius: 6, color: '#a78bfa', fillOpacity: 0.9 })
+                }
+                onEachFeature={(feature, layer) => {
+                  layer.on('click', () => setSelectedFeature(feature.properties || null));
+                }}
+              />
+            )}
+            {mapData && layersVisible.signals && (
+              <GeoJSON
+                key={`signals-${mapData.layers.signals.features.length}-${searchTerm}`}
+                data={filterFeatures(mapData.layers.signals) as never}
+                style={{ color: '#22c55e', weight: 2, fillOpacity: 0.9 }}
+                pointToLayer={(_feature, latlng) =>
+                  new L.CircleMarker(latlng, { radius: 4, color: '#22c55e', fillOpacity: 1 })
+                }
+                onEachFeature={(feature, layer) => {
+                  layer.on('click', () => setSelectedFeature(feature.properties || null));
+                }}
+              />
+            )}
           </MapContainer>
+          {tileError && (
+            <div className="pointer-events-none absolute bottom-3 left-3 z-[1000] rounded-md border border-amber-700/60 bg-slate-950/90 px-3 py-2 text-xs text-amber-300">
+              Basemap tiles could not load. Infrastructure data remains available.
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-slate-900/65 p-4">

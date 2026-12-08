@@ -26,6 +26,7 @@ export function SystemProvider({ children }: { children: ReactNode }) {
       const data = await fetchSystemHealth();
       setHealth(data);
     } catch (err) {
+      setHealth(null);
       setError(err instanceof Error ? err.message : 'Unable to reach backend API');
     } finally {
       setLoading(false);
@@ -35,18 +36,27 @@ export function SystemProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refreshHealth();
 
-    const socketUrl = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
+    const socketUrl = import.meta.env.VITE_SOCKET_URL || window.location.origin;
     const socket: Socket = io(socketUrl, {
       autoConnect: true,
-      reconnectionAttempts: 3,
+      reconnection: true,
+      reconnectionAttempts: 10,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
       timeout: 5000,
+      transports: ['websocket', 'polling'],
     });
 
     socket.on('connect', () => setSocketConnected(true));
     socket.on('disconnect', () => setSocketConnected(false));
     socket.on('connect_error', () => setSocketConnected(false));
 
+    const healthTimer = window.setInterval(() => {
+      void refreshHealth();
+    }, 15000);
+
     return () => {
+      window.clearInterval(healthTimer);
       socket.disconnect();
     };
   }, [refreshHealth]);

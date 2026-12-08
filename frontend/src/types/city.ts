@@ -44,5 +44,7 @@ export interface CityMapData {
     intersections: GeoJsonCollection;
     buildings: GeoJsonCollection;
     facilities: GeoJsonCollection;
+    utilities: GeoJsonCollection;
+    signals: GeoJsonCollection;
   };
 }

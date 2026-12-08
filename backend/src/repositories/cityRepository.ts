@@ -30,7 +30,7 @@ export async function listCities(params: {
 
   if (!params.isAdmin && params.ownerId) {
     values.push(params.ownerId);
-    conditions.push(`owner_id = $${values.length}`);
+    conditions.push(`(owner_id = $${values.length} OR owner_id IS NULL)`);
   }
   if (params.search) {
     values.push(`%${params.search}%`);
@@ -302,7 +302,7 @@ export async function persistGeneratedCity(params: {
 }
 
 export async function getCityMapGeoJSON(cityId: string) {
-  const [cityRes, zonesRes, roadsRes, interRes, bldgRes, facRes] = await Promise.all([
+  const [cityRes, zonesRes, roadsRes, interRes, bldgRes, facRes, utilityRes, signalRes] = await Promise.all([
     query<{
       id: string;
       name: string;
@@ -333,6 +333,15 @@ export async function getCityMapGeoJSON(cityId: string) {
     ),
     query<{ id: string; name: string; facility_type: string; capacity: number; geom_geojson: string }>(
       `SELECT id, name, facility_type, capacity, ST_AsGeoJSON(geom) AS geom_geojson FROM facilities WHERE city_id = $1`,
+      [cityId]
+    ),
+    query<{ id: string; name: string; asset_type: string; capacity_value: number; capacity_unit: string; status: string; geom_geojson: string }>(
+      `SELECT id, name, asset_type, capacity_value, capacity_unit, status, ST_AsGeoJSON(geom) AS geom_geojson FROM utility_assets WHERE city_id = $1`,
+      [cityId]
+    ),
+    query<{ id: string; intersection_id: string; cycle_seconds: number; status: string; geom_geojson: string }>(
+      `SELECT s.id, s.intersection_id, s.cycle_seconds, s.status, ST_AsGeoJSON(i.geom) AS geom_geojson
+       FROM traffic_signals s JOIN intersections i ON i.id=s.intersection_id WHERE s.city_id=$1`,
       [cityId]
     ),
   ]);
@@ -397,6 +406,22 @@ export async function getCityMapGeoJSON(cityId: string) {
         name: r.name,
         facilityType: r.facility_type,
         capacity: r.capacity,
+      })),
+      utilities: toCollection(utilityRes.rows, (r) => ({
+        id: r.id,
+        layer: 'utility',
+        name: r.name,
+        assetType: r.asset_type,
+        capacityValue: r.capacity_value,
+        capacityUnit: r.capacity_unit,
+        status: r.status,
+      })),
+      signals: toCollection(signalRes.rows, (r) => ({
+        id: r.id,
+        layer: 'traffic_signal',
+        intersectionId: r.intersection_id,
+        cycleSeconds: r.cycle_seconds,
+        status: r.status,
       })),
     },
   };
