@@ -1,12 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Cpu, Download, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-import * as Cesium from 'cesium';
-import 'cesium/Build/Cesium/Widgets/widgets.css';
 import { GeoJSON, MapContainer, TileLayer } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid } from 'recharts';
 import { listCitiesApi } from '../services/cityApi';
+import { CesiumCityViewer } from '../components/CesiumCityViewer';
 import {
   addScenarioChange,
   createBuilding,
@@ -53,8 +52,7 @@ export function PlatformPage({ module }: { module: Module }) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const cesiumContainerRef = useRef<HTMLDivElement>(null);
-  const cesiumViewerRef = useRef<Cesium.Viewer | null>(null);
+  const [loadedDataCityId, setLoadedDataCityId] = useState('');
   const [trafficProfile, setTrafficProfile] = useState<'normal' | 'peak_hour' | 'road_closure' | 'increased_demand'>('normal');
   const [durationMinutes, setDurationMinutes] = useState(30);
   const [trafficDemand, setTrafficDemand] = useState(240);
@@ -62,16 +60,31 @@ export function PlatformPage({ module }: { module: Module }) {
   const [trafficRun, setTrafficRun] = useState<any>(null);
 
   useEffect(() => {
+    let active = true;
     listCitiesApi({ limit: 50 }).then((result) => {
+      if (!active) return;
       setCities(result.cities);
-      if (result.cities[0]) setCityId(result.cities[0].id);
-    }).catch((err) => setError(err.message));
+      if (result.cities[0]) setCityId((current) => current || result.cities[0].id);
+    }).catch((err) => {
+      if (active) setError(err.message);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
-    if (!cityId) return;
+    if (!cityId) {
+      setData(null);
+      setLoadedDataCityId('');
+      setLoading(false);
+      return;
+    }
+    let active = true;
     setLoading(true);
     setError('');
+    setData(null);
+    setLoadedDataCityId('');
     const load = async () => {
       if (module === 'infrastructure' || module === '3d') return getInfrastructure(cityId);
       if (module === 'scenarios') return { scenarios: await listScenarios(cityId) };
@@ -83,43 +96,22 @@ export function PlatformPage({ module }: { module: Module }) {
       if (module === 'energy' || module === 'accessibility') return { runs: await listRuns(cityId) };
       return null;
     };
-    load().then(setData).catch((err) => setError(err?.response?.data?.error?.message || err.message)).finally(() => setLoading(false));
-  }, [cityId, module]);
-
-  useEffect(() => {
-    if (module !== '3d' || !cesiumContainerRef.current || !data) return;
-    cesiumViewerRef.current?.destroy();
-    const viewer = new Cesium.Viewer(cesiumContainerRef.current, {
-      animation: false,
-      timeline: false,
-      baseLayerPicker: false,
-      geocoder: false,
-      sceneModePicker: true,
-      navigationHelpButton: false,
-    });
-    cesiumViewerRef.current = viewer;
-    const buildings = data.buildings || [];
-    if (buildings.length) {
-      for (const building of buildings.slice(0, 300)) {
-        const height = building.height_meters || 8;
-        viewer.entities.add({
-          position: Cesium.Cartesian3.fromDegrees(building.lng, building.lat, height / 2),
-          box: {
-            dimensions: new Cesium.Cartesian3(18, 18, height),
-            material: Cesium.Color.fromCssColorString(building.height_is_estimated ? '#38bdf8' : '#64748b').withAlpha(0.85),
-          },
-        });
-      }
-      viewer.camera.flyTo({
-        destination: Cesium.Cartesian3.fromDegrees(buildings[0].lng, buildings[0].lat, 1200),
-        duration: 1,
+    load()
+      .then((result) => {
+        if (!active) return;
+        setData(result);
+        setLoadedDataCityId(cityId);
+      })
+      .catch((err) => {
+        if (active) setError(err?.response?.data?.error?.message || err.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
-    }
     return () => {
-      viewer.destroy();
-      cesiumViewerRef.current = null;
+      active = false;
     };
-  }, [module, data]);
+  }, [cityId, module]);
 
   const run = async () => {
     if (!cityId) return;
@@ -441,7 +433,17 @@ export function PlatformPage({ module }: { module: Module }) {
       )}
 
       {module === '3d' && (
-        <div ref={cesiumContainerRef} className="relative h-[520px] overflow-hidden rounded-xl border border-slate-800 bg-slate-950" />
+        <div className="relative">
+          <CesiumCityViewer
+            city={cities.find((city) => city.id === cityId) || null}
+            infrastructure={loadedDataCityId === cityId ? data : null}
+          />
+          {loading && (
+            <div role="status" className="absolute left-3 top-3 z-10 rounded-md bg-slate-950/90 px-3 py-2 text-sm text-slate-200">
+              Loading persisted city infrastructure…
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
