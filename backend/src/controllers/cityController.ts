@@ -5,6 +5,7 @@ import {
   createCityBlank,
   generateVirtualCityService,
   getCityDetails,
+  getCityInfrastructureStats,
   getCityMap,
   importOsmCityService,
   listUserCities,
@@ -42,6 +43,19 @@ export async function getCityHandler(req: AuthenticatedRequest, res: Response, n
   try {
     const city = await getCityDetails(String(req.params.id), req.user!.id, req.user!.role);
     res.status(200).json({ success: true, data: { city } });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getCityStatisticsHandler(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const statistics = await getCityInfrastructureStats(String(req.params.id), req.user!.id, req.user!.role);
+    res.status(200).json({ success: true, data: { statistics } });
   } catch (err) {
     next(err);
   }

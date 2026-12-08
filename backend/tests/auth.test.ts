@@ -102,11 +102,11 @@ describe('Phase 2 Auth, RBAC & Security', () => {
       username: 'planner1',
       password: 'Password123!',
       fullName: 'Aarav Planner',
-      role: 'city_planner',
     });
     expect(regRes.status).toBe(201);
     expect(regRes.body.data.token).toBeTruthy();
     expect(regRes.body.data.user.password_hash).toBeUndefined();
+    expect(regRes.body.data.user.role).toBe('viewer');
 
     const loginRes = await request(app).post('/api/auth/login').send({
       identifier: 'planner@simucity.ai',
@@ -144,5 +144,17 @@ describe('Phase 2 Auth, RBAC & Security', () => {
     expect(mockAuditLogs.some((l) => l.action === 'auth.login')).toBe(true);
     expect(mockAuditLogs.some((l) => l.action === 'auth.login_failed')).toBe(true);
     expect(mockAuditLogs.some((l) => l.action === 'auth.logout')).toBe(true);
+  });
+
+  it('does not allow public registration to assign elevated roles', async () => {
+    const response = await request(app).post('/api/auth/register').send({
+      email: 'self-elevated@simucity.ai',
+      username: 'self_elevated',
+      password: 'Password123!',
+      fullName: 'Self Elevated',
+      role: 'city_planner',
+    });
+
+    expect(response.status).toBe(400);
   });
 });

@@ -19,7 +19,6 @@ interface AuthContextValue {
     username: string;
     password: string;
     fullName: string;
-    role?: 'city_planner' | 'analyst' | 'viewer';
     organization?: string;
     jobTitle?: string;
   }) => Promise<void>;
@@ -80,7 +79,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username: string;
       password: string;
       fullName: string;
-      role?: 'city_planner' | 'analyst' | 'viewer';
       organization?: string;
       jobTitle?: string;
     }) => {

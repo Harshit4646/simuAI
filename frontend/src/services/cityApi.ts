@@ -1,6 +1,12 @@
 import { apiClient } from './api';
 import type { City, CityMapData } from '../types/city';
 
+export interface CityInfrastructureStatistics {
+  buildings: number;
+  roads: number;
+  facilities: number;
+}
+
 export async function listCitiesApi(params?: { search?: string; cityType?: string; page?: number; limit?: number }) {
   const { data } = await apiClient.get<{
     success: boolean;
@@ -13,6 +19,13 @@ export async function listCitiesApi(params?: { search?: string; cityType?: strin
 export async function getCityApi(id: string): Promise<City> {
   const { data } = await apiClient.get<{ success: boolean; data: { city: City } }>(`/cities/${id}`);
   return data.data.city;
+}
+
+export async function getCityStatisticsApi(id: string): Promise<CityInfrastructureStatistics> {
+  const { data } = await apiClient.get<{ success: boolean; data: { statistics: CityInfrastructureStatistics } }>(
+    `/cities/${id}/statistics`
+  );
+  return data.data.statistics;
 }
 
 export async function createBlankCityApi(payload: {

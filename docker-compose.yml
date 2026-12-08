@@ -11,7 +11,7 @@ services:
       - "${PGPORT:-5432}:5432"
     volumes:
       - postgis_data:/var/lib/postgresql/data
-      - ./database/schema:/docker-entrypoint-initdb.d:ro
+      - ./database/migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-postgres} -d ${PGDATABASE:-simucity_ai}"]
       interval: 10s
@@ -60,9 +60,6 @@ services:
       context: ./frontend
     container_name: simucity-frontend
     restart: unless-stopped
-    environment:
-      VITE_API_BASE_URL: http://localhost:5000/api
-      VITE_SOCKET_URL: http://localhost:5000
     ports:
       - "5173:80"
     depends_on:

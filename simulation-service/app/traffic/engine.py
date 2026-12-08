@@ -226,6 +226,21 @@ def run_traffic_simulation(payload: dict) -> dict:
     average_wait = total_wait / total_processed if total_processed else 0
     average_speed = (total_distance / 1000) / (total_travel / 3600) if total_travel else 0
     utilization_values = [metric["utilization"] for metric in road_metrics]
+    metrics_by_road = {metric["road_id"]: metric for metric in road_metrics}
+    roads_by_intersection: dict[str, set[str]] = {}
+    for start, end, edge in graph.edges(data=True):
+        road_id = edge["id"]
+        roads_by_intersection.setdefault(str(start), set()).add(road_id)
+        roads_by_intersection.setdefault(str(end), set()).add(road_id)
+    intersection_usage = {
+        intersection_id: {
+            "volume": sum(metrics_by_road.get(road_id, {}).get("volume", 0) for road_id in road_ids),
+            "queue_vehicles": sum(
+                metrics_by_road.get(road_id, {}).get("queue_vehicles", 0) for road_id in road_ids
+            ),
+        }
+        for intersection_id, road_ids in roads_by_intersection.items()
+    }
     summary = {
         "duration_minutes": duration,
         "synthetic_vehicle_demand": total_demand,
@@ -248,7 +263,7 @@ def run_traffic_simulation(payload: dict) -> dict:
             "vehicle_routes_processed": total_processed,
         },
         "spatial_overlays": {"congested_road_ids": congested},
-        "signal_optimization": optimize_signal_timings(signals, {m["road_id"]: m for m in road_metrics}),
+        "signal_optimization": optimize_signal_timings(signals, intersection_usage),
         "assumptions": {
             "model": "discrete-time-networkx-synthetic-demand",
             "data_type": "synthetic",

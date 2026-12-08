@@ -1,4 +1,5 @@
 from app.traffic.engine import build_road_graph, optimize_signal_timings, run_traffic_simulation
+import app.traffic.engine as traffic_engine
 from app.energy.engine import run_utility_simulation
 from app.accessibility.engine import run_accessibility
 from app.agents.agents import run_agents
@@ -115,3 +116,29 @@ def test_explainable_signal_optimizer_changes_timings():
     assert optimized[0]["baseline"]["cycle_seconds"] == 90
     assert optimized[0]["optimized"]["cycle_seconds"] == 90
     assert optimized[0]["method"] == "queue-and-volume-balanced-rule"
+
+
+def test_traffic_simulation_passes_intersection_traffic_to_signal_optimizer(monkeypatch):
+    observed_usage = {}
+    original_optimizer = traffic_engine.optimize_signal_timings
+
+    def observe_usage(signals, usage):
+        observed_usage.update(usage)
+        return original_optimizer(signals, usage)
+
+    monkeypatch.setattr(traffic_engine, "optimize_signal_timings", observe_usage)
+    result = run_traffic_simulation({
+        "intersections": [{"id": "n1"}, {"id": "n2"}],
+        "roads": [
+            {"id": "r1", "from_intersection_id": "n1", "to_intersection_id": "n2",
+             "status": "open", "length_meters": 500, "speed_limit_kmh": 40,
+             "capacity_vph": 20, "is_one_way": False, "lanes": 1},
+        ],
+        "traffic_signals": [{"intersection_id": "n1", "cycle_seconds": 90}],
+        "duration_minutes": 5,
+        "vehicle_count": 100,
+    })
+
+    assert observed_usage["n1"]["volume"] > 0
+    assert observed_usage["n2"]["volume"] > 0
+    assert result["signal_optimization"][0]["optimized"] != result["signal_optimization"][0]["baseline"]

@@ -3,6 +3,37 @@ import osmnx as ox
 
 
 MAX_BBOX_SPAN_DEG = 0.05  # ~5.5 km max span to prevent unbounded Overpass queries
+MAX_IMPORTED_BUILDINGS = 1000
+
+
+def _present(value: Any) -> bool:
+    if value is None:
+        return False
+    try:
+        return value == value and str(value).lower() != "nan"
+    except (TypeError, ValueError):
+        return False
+
+
+def _building_category(tags: dict[str, Any]) -> str:
+    use = str(tags.get("building:use", tags.get("building", ""))).lower()
+    if any(value in use for value in ("industrial", "warehouse", "factory", "manufacture")):
+        return "industrial"
+    if any(value in use for value in ("commercial", "retail", "office", "supermarket")):
+        return "commercial"
+    if any(value in use for value in ("school", "university", "hospital", "civic", "government", "public")):
+        return "public"
+    return "residential"
+
+
+def _positive_number(value: Any) -> float | None:
+    if not _present(value):
+        return None
+    try:
+        number = float(str(value).strip().lower().removesuffix("meters").removesuffix("meter").removesuffix("m").strip())
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
 
 
 def validate_bbox(north: float, south: float, east: float, west: float) -> None:
@@ -70,29 +101,67 @@ def import_osm_area(north: float, south: float, east: float, west: float) -> dic
             "coordinates": coords,
         })
 
-    # Optional facilities (gracefully handle empty results)
+    # Fetch buildings and facilities together to keep the bounded OSM query count low.
+    features = ox.features_from_bbox(
+        bbox=bbox,
+        tags={"building": True, "amenity": ["hospital", "school", "fire_station", "police"]},
+    )
+
+    buildings: list[dict[str, Any]] = []
     facilities: list[dict[str, Any]] = []
-    try:
-        pois = ox.features_from_bbox(bbox=bbox, tags={"amenity": ["hospital", "school", "fire_station", "police"]})
-        for _, row in pois.head(50).iterrows():
-            geom = row.geometry
-            centroid = geom.centroid if geom is not None else None
-            if centroid is None:
+    for _, row in features.iterrows():
+        geom = row.geometry
+        if geom is None or geom.is_empty:
+            continue
+
+        building_type = row.get("building")
+        if _present(building_type) and len(buildings) < MAX_IMPORTED_BUILDINGS:
+            if geom.geom_type == "MultiPolygon":
+                polygon = max(geom.geoms, key=lambda part: part.area)
+            elif geom.geom_type == "Polygon":
+                polygon = geom
+            elif geom.geom_type == "Point":
+                polygon = None
+            else:
                 continue
-            amenity = str(row.get("amenity", "park"))
-            f_type = "police_station" if amenity == "police" else amenity
-            if f_type not in ("hospital", "school", "fire_station", "police_station", "park"):
-                continue
-            facilities.append({
-                "name": str(row.get("name") or f"OSM {f_type.title()}")[:140],
-                "facility_type": f_type,
-                "capacity": 200,
-                "service_radius_meters": 2000,
+            centroid = polygon.centroid if polygon is not None else geom
+            tags = row.to_dict()
+            levels = _positive_number(tags.get("building:levels"))
+            floors = max(1, int(levels)) if levels is not None else 2
+            tagged_height = _positive_number(tags.get("height"))
+            height = tagged_height or round(floors * 3.4, 1)
+            footprint = (
+                [[list(coordinate[:2]) for coordinate in polygon.exterior.coords]]
+                if polygon is not None
+                else None
+            )
+            buildings.append({
+                "name": str(tags.get("name"))[:150] if _present(tags.get("name")) else None,
+                "category": _building_category(tags),
+                "floors": floors,
+                "height_meters": height,
+                "height_is_estimated": tagged_height is None,
+                "estimated_occupants": 20,
+                "energy_profile": "industrial" if _building_category(tags) == "industrial" else "standard",
                 "lng": round(float(centroid.x), 6),
                 "lat": round(float(centroid.y), 6),
+                "footprint": footprint,
             })
-    except Exception:
-        pass
+
+        amenity = row.get("amenity")
+        if _present(amenity) and len(facilities) < 50:
+            f_type = "police_station" if amenity == "police" else str(amenity)
+            if f_type in ("hospital", "school", "fire_station", "police_station"):
+                centroid = geom.centroid
+                name = row.get("name")
+                facilities.append({
+                    "name": str(name)[:140] if _present(name) else f"OSM {f_type.title()}",
+                    "facility_type": f_type,
+                    "capacity": 200,
+                    "service_radius_meters": 2000,
+                    "lng": round(float(centroid.x), 6),
+                    "lat": round(float(centroid.y), 6),
+                })
 
     center_lat = round((north + south) / 2.0, 6)
     center_lng = round((east + west) / 2.0, 6)
@@ -111,6 +180,6 @@ def import_osm_area(north: float, south: float, east: float, west: float) -> dic
         "zones": [],
         "intersections": intersections[:500],
         "roads": roads[:1000],
-        "buildings": [],
+        "buildings": buildings,
         "facilities": facilities,
     }

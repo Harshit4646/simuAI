@@ -6,6 +6,7 @@ import {
   generateVirtualCityHandler,
   getCityHandler,
   getCityMapHandler,
+  getCityStatisticsHandler,
   importOsmCityHandler,
   listCitiesHandler,
   updateCityHandler,
@@ -39,6 +40,7 @@ router.post(
   importOsmCityHandler
 );
 
+router.get('/:id/statistics', requirePermission('cities:read'), getCityStatisticsHandler);
 router.get('/:id', requirePermission('cities:read'), getCityHandler);
 router.patch('/:id', requirePermission('cities:write'), validateBody(updateCitySchema), updateCityHandler);
 router.delete('/:id', requirePermission('cities:write'), deleteCityHandler);

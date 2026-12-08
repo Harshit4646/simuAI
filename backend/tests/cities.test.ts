@@ -3,6 +3,7 @@ import request from 'supertest';
 import { createApp } from '../src/app';
 import { signAccessToken } from '../src/services/authService';
 import type { PublicUser } from '../src/repositories/userRepository';
+import { persistGeneratedCity } from '../src/repositories/cityRepository';
 
 const usersById: Record<string, PublicUser> = {
   'planner-1': {
@@ -54,9 +55,9 @@ vi.mock('../src/services/simulationClient', () => ({
         boundary: { type: 'Polygon', coordinates: [[[77.2, 28.6], [77.22, 28.6], [77.22, 28.62], [77.2, 28.62], [77.2, 28.6]]] },
         zones: [],
         intersections: [],
-        roads: [],
-        buildings: [],
-        facilities: [],
+        roads: [{ name: 'Generated Road' }],
+        buildings: [{ name: 'Generated Building 1' }, { name: 'Generated Building 2' }],
+        facilities: [{ name: 'Generated Hospital' }],
       },
     })),
   },
@@ -75,11 +76,30 @@ vi.mock('../src/repositories/cityRepository', () => ({
     mockCities.set(id, city);
     return city;
   }),
-  persistGeneratedCity: vi.fn(async (params: { ownerId: string; name: string; cityType: string }) => {
+  persistGeneratedCity: vi.fn(async (params: {
+    ownerId: string;
+    name: string;
+    cityType: string;
+    payload: { buildings: unknown[]; roads: unknown[]; facilities: unknown[] };
+  }) => {
     const id = `city-${mockCities.size + 1}`;
-    const city = { id, owner_id: params.ownerId, name: params.name, city_type: params.cityType };
+    const city = {
+      id,
+      owner_id: params.ownerId,
+      name: params.name,
+      city_type: params.cityType,
+      infrastructureStatistics: {
+        buildings: params.payload.buildings.length,
+        roads: params.payload.roads.length,
+        facilities: params.payload.facilities.length,
+      },
+    };
     mockCities.set(id, city);
     return city;
+  }),
+  getCityInfrastructureStatistics: vi.fn(async (cityId: string) => {
+    const city = mockCities.get(cityId);
+    return city?.infrastructureStatistics ?? { buildings: 0, roads: 0, facilities: 0 };
   }),
   updateCity: vi.fn(async (id: string, input: Record<string, unknown>) => {
     const c = mockCities.get(id);
@@ -120,6 +140,22 @@ describe('Phase 3 City CRUD, RBAC & GeoJSON API', () => {
 
     expect(genRes.status).toBe(201);
     const cityId = genRes.body.data.city.id;
+    expect(persistGeneratedCity).toHaveBeenCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({
+        buildings: [{ name: 'Generated Building 1' }, { name: 'Generated Building 2' }],
+      }),
+    }));
+
+    const statsRes = await request(app)
+      .get(`/api/cities/${cityId}/statistics`)
+      .set('Authorization', `Bearer ${plannerToken}`);
+    expect(statsRes.status).toBe(200);
+    expect(statsRes.body.data.statistics).toEqual({ buildings: 2, roads: 1, facilities: 1 });
+
+    const deniedStatsRes = await request(app)
+      .get(`/api/cities/${cityId}/statistics`)
+      .set('Authorization', `Bearer ${viewerToken}`);
+    expect(deniedStatsRes.status).toBe(403);
 
     const mapRes = await request(app)
       .get(`/api/cities/${cityId}/map`)
@@ -138,6 +174,48 @@ describe('Phase 3 City CRUD, RBAC & GeoJSON API', () => {
       .delete(`/api/cities/${cityId}`)
       .set('Authorization', `Bearer ${plannerToken}`);
     expect(delRes.status).toBe(200);
+  });
+
+  it('returns zero building, road, and facility counts for a blank city', async () => {
+    const cityRes = await request(app)
+      .post('/api/cities')
+      .set('Authorization', `Bearer ${plannerToken}`)
+      .send({ name: 'Empty City', centerLat: 28.6, centerLng: 77.2 });
+
+    expect(cityRes.status).toBe(201);
+    const statsRes = await request(app)
+      .get(`/api/cities/${cityRes.body.data.city.id}/statistics`)
+      .set('Authorization', `Bearer ${plannerToken}`);
+
+    expect(statsRes.status).toBe(200);
+    expect(statsRes.body.data.statistics).toEqual({ buildings: 0, roads: 0, facilities: 0 });
+  });
+
+  it('persists buildings returned by the OSM import service', async () => {
+    vi.mocked(persistGeneratedCity).mockClear();
+    const importRes = await request(app)
+      .post('/api/cities/import-osm')
+      .set('Authorization', `Bearer ${plannerToken}`)
+      .send({
+        name: 'Imported City',
+        north: 28.62,
+        south: 28.61,
+        east: 77.22,
+        west: 77.20,
+      });
+
+    expect(importRes.status).toBe(201);
+    expect(importRes.body.data.city.city_type).toBe('real_osm');
+    expect(persistGeneratedCity).toHaveBeenCalledWith(expect.objectContaining({
+      cityType: 'real_osm',
+      payload: expect.objectContaining({
+        buildings: [{ name: 'Generated Building 1' }, { name: 'Generated Building 2' }],
+      }),
+    }));
+    const statsRes = await request(app)
+      .get(`/api/cities/${importRes.body.data.city.id}/statistics`)
+      .set('Authorization', `Bearer ${plannerToken}`);
+    expect(statsRes.body.data.statistics.buildings).toBe(2);
   });
 
   it('blocks viewer role from creating cities', async () => {

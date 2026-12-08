@@ -7,6 +7,7 @@ import {
   createBlankCity,
   deleteCity,
   findCityById,
+  getCityInfrastructureStatistics,
   getCityMapGeoJSON,
   listCities,
   persistGeneratedCity,
@@ -45,6 +46,13 @@ export async function getCityDetails(cityId: string, userId: string, role: UserR
   if (!city) throw new ApiError(404, 'City not found');
   assertCityAccess(city, userId, role);
   return city;
+}
+
+export async function getCityInfrastructureStats(cityId: string, userId: string, role: UserRole) {
+  const city = await findCityById(cityId);
+  if (!city) throw new ApiError(404, 'City not found');
+  assertCityAccess(city, userId, role);
+  return getCityInfrastructureStatistics(cityId);
 }
 
 export async function createCityBlank(

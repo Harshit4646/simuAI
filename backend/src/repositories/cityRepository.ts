@@ -17,6 +17,12 @@ export interface CityRecord {
   updated_at: string;
 }
 
+export interface CityInfrastructureStatistics {
+  buildings: number;
+  roads: number;
+  facilities: number;
+}
+
 export async function listCities(params: {
   ownerId?: string;
   isAdmin: boolean;
@@ -66,6 +72,19 @@ export async function findCityById(id: string): Promise<CityRecord | null> {
     [id]
   );
   return res.rows[0] ?? null;
+}
+
+export async function getCityInfrastructureStatistics(cityId: string): Promise<CityInfrastructureStatistics> {
+  const res = await query<CityInfrastructureStatistics>(
+    `SELECT
+       (SELECT COUNT(*)::int FROM buildings WHERE city_id = $1) AS buildings,
+       (SELECT COUNT(*)::int FROM roads WHERE city_id = $1) AS roads,
+       (SELECT COUNT(*)::int FROM facilities WHERE city_id = $1) AS facilities`,
+    [cityId]
+  );
+  const statistics = res.rows[0];
+  if (!statistics) throw new Error('Failed to retrieve city infrastructure statistics');
+  return statistics;
 }
 
 export async function createBlankCity(input: {

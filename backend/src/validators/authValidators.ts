@@ -13,7 +13,7 @@ export const registerSchema = z.object({
     .min(8, 'Password must be at least 8 characters')
     .max(128),
   fullName: z.string().trim().min(2, 'Full name is required').max(150),
-  role: z.enum(['city_planner', 'analyst', 'viewer']).optional().default('city_planner'),
+  role: z.literal('viewer').optional().default('viewer'),
   organization: z.string().trim().max(150).optional(),
   jobTitle: z.string().trim().max(120).optional(),
 });

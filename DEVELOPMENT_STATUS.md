@@ -2,15 +2,27 @@
 
 Last Updated: 2026-12-08
 
+## Phase 1–5 Audit Update (2026-12-08)
+
+- The original project Master Prompt was not present in the repository or available in the conversation content. This audit therefore records evidence against the phase descriptions and concrete requirements already documented here; it cannot certify compliance with an unavailable source specification.
+- Current live health probes succeeded for the backend, PostgreSQL/PostGIS, and Python simulation service. A read-only count at 12:34 UTC found **0 cities, 0 buildings, 0 roads, and 0 facilities** in the connected database. No live city-creation verification was possible without leaving test records behind.
+- OSM city import previously returned `buildings: []`. The bounded OSM features query now includes buildings and returns tagged polygon footprints, estimated/known height metadata, centroids, and supported facilities. Mocked importer and backend persistence-path regression tests pass; a live Overpass import and database persistence check remain outstanding.
+- Traffic signal timing previously received road-ID-keyed metrics while looking up intersection IDs, so it optimized against zero demand. The engine now aggregates adjacent road volume and queues by intersection before optimization; a focused regression test passes.
+- Ownerless seeded/shared cities were allowed by city APIs but rejected by infrastructure and simulation routes. Those routes now consistently allow authenticated access to ownerless shared cities while continuing to restrict owned cities. Scenario reads/writes, parent scenarios, and simulation scenario selection now enforce city ownership and same-city membership. Public registration now assigns the least-privileged `viewer` role; elevated roles must be assigned by an administrator.
+- Docker review found the frontend image ignored the runtime `VITE_*` settings and had no API/WebSocket proxy, while Postgres mounted a schema wrapper whose relative include target was unavailable in the container. Compose now initializes a fresh database from ordered migrations and Nginx proxies `/api` and Socket.IO to the backend. Compose syntax is verified; a fresh-volume container startup has not been run.
+- **Latest automated verification**: backend 20 tests passed and TypeScript build passed; frontend 8 tests passed and production build passed; Python 16 tests passed. `docker compose config --quiet` passed, the frontend container image built, and `nginx -t` passed. Frontend build retains its existing large-chunk warning; Python tests emit a Starlette/httpx deprecation warning.
+- **Dependency audit**: production-only npm audits report one high-severity backend Zod advisory and three high-severity frontend `ws` dependency advisories. No forced major dependency upgrade was made; see [docs/TESTING_REPORT.md](./docs/TESTING_REPORT.md).
+- Detailed scope, statuses, and limitations are recorded in [docs/MASTER_PROMPT_COMPLIANCE.md](./docs/MASTER_PROMPT_COMPLIANCE.md) and [docs/TESTING_REPORT.md](./docs/TESTING_REPORT.md).
+
 ## Phase Summary
 
 | Phase | Name | Status | Notes |
 | --- | --- | --- | --- |
-| Phase 1 | Foundation | **Completed & Verified** | Monorepo, FastAPI service, Express backend, React Vite frontend, PostgreSQL 18 + PostGIS 3.7.0 schema, migrations, seeds, and live `/api/health` verified. |
-| Phase 2 | Authentication & Dashboard | **Completed & Verified** | JWT auth, bcrypt hashing, 4 RBAC roles, audit logging, Login/Register/Profile UI, protected routes, and real PostgreSQL Dashboard. |
-| Phase 3 | Digital City & 2D Map | **Completed & Verified** | Deterministic virtual city generator, bounded OSMnx importer, PostGIS persistence, GeoJSON `/api/cities/:id/map`, and interactive Leaflet 2D map. |
-| Phase 4 | Infrastructure Management | **Completed & Verified** | PostGIS-backed inventory CRUD, ownership/RBAC validation, 2D map layers, and management UI. |
-| Phase 5 | Traffic Simulation Engine | **Completed & Verified** | NetworkX simulation, synthetic vehicle movement, congestion metrics, queue estimates, and signal comparison. |
+| Phase 1 | Foundation | **Completed & Verified** | Monorepo, FastAPI service, Express backend, React Vite frontend, PostgreSQL/PostGIS schema and migrations; current live `/api/health` reports PostGIS 3.4.3. |
+| Phase 2 | Authentication & Dashboard | **Implemented & Test-Verified** | JWT auth, bcrypt hashing, RBAC, audit logging, and profile/admin UI. Public sign-up is viewer-only; live deployment configuration is not fully verified. |
+| Phase 3 | Digital City & 2D Map | **Implemented; Partially Live-Verified** | Virtual generation, bounded OSM import (including newly added building feature extraction), PostGIS persistence, GeoJSON, and Leaflet. Current database is empty; a live OSM import was not run. |
+| Phase 4 | Infrastructure Management | **Implemented; Not Live-Verified** | PostGIS inventory CRUD, ownership/RBAC validation, map layers, and management UI. Automated tests pass; current database contains no test city. |
+| Phase 5 | Traffic Simulation Engine | **Implemented & Test-Verified** | NetworkX simulation, synthetic vehicle movement, congestion metrics, queue estimates, and intersection-based signal optimization. Live city-backed execution remains unverified. |
 | Phase 6 | Energy & Accessibility | **Pending** | Not started; Phase 5 was the stopping point. |
 | Phase 7 | Multi-Agent AI | **Pending** | Not started in this development pass. |
 | Phase 8 | Scenario Engine | **Pending** | Not started in this development pass. |
@@ -19,16 +31,29 @@ Last Updated: 2026-12-08
 
 ---
 
+## City Building Statistics (2026-12-08)
+
+- **Root cause**: Virtual city generation returned and persisted buildings correctly. The city detail endpoint returned only city metadata, however, and the details panel had no city-scoped statistics request or building count. The dashboard's existing building count is global, not per-city.
+- **Changes**:
+  - Added `GET /api/cities/:id/statistics`, returning database counts for buildings, roads, and facilities filtered by `city_id` after the existing city ownership check.
+  - Added live infrastructure counts to the city details panel; an empty city's count displays as zero.
+  - Added backend API/repository and frontend regression coverage for generated counts, city scoping, ownership, and empty cities.
+- **Prior live verification**: Generated a temporary virtual city requesting 7 buildings; PostgreSQL contained 7 matching `buildings.city_id` rows and the statistics API returned `{ buildings: 7, roads: 12, facilities: 9 }`. The verification city was deleted afterward. At that time, OSM import did not include buildings; the latest audit fixes that omission and adds mocked regression tests. Current live database is empty.
+- **Tests/build**: Backend: 17 tests passed and TypeScript build succeeded. Frontend: 8 tests passed and production build succeeded (existing large-bundle-size warning remains).
+
+---
+
 ## Map and Gateway Repair (2026-12-08)
 
 - **Root causes**:
-  - The 2D map used the public `tile.openstreetmap.org` endpoint, which is blocked in this browser environment.
+  - CARTO light raster tiles displayed an API-key-required watermark. The repository-root `.env` was outside Vite's default frontend env directory, so `VITE_MAP_TILE_URL` was not being read until Vite was configured to load the repository root.
   - PostgreSQL had zero city records, so the city dropdown correctly reported "No cities available."
   - Frontend API/socket defaults used hardcoded `localhost` URLs, which are unreliable in browser-forwarded Codespaces environments.
 - **Changes**:
-  - Replaced the map tile endpoint with configurable CARTO light tiles in `Map2DPage.tsx`.
-  - Added tile attribution, an errorTileUrl fallback, and a single visible tile-error notice without retry loops.
-  - Added `VITE_MAP_TILE_URL` and `VITE_MAP_TILE_ATTRIBUTION` environment variables.
+  - Both Leaflet map components now use the policy-standard `https://tile.openstreetmap.org/{z}/{x}/{y}.png` endpoint; the 2D map keeps `VITE_MAP_TILE_URL` configurable and defaults to this endpoint.
+  - The maps display linked `© OpenStreetMap contributors` attribution. Removed the CARTO URL and `VITE_MAP_TILE_ATTRIBUTION` setting from the map configuration and environment files.
+  - Kept the existing `errorTileUrl` fallback and visible tile-error notice; no tile retry loop, bulk download, or offline prefetch was added.
+  - Configured Vite to load the repository-root `.env`, matching the location of the existing configuration.
   - API requests now default to `/api`; Socket.IO now defaults to the current browser origin.
   - Added Vite `/socket.io` WebSocket proxying.
   - Socket.IO reconnection and health polling were added to the system context.
@@ -36,18 +61,18 @@ Last Updated: 2026-12-08
   - Shared ownerless demo cities are included in authenticated non-admin city listings.
   - Applied migration `005_demo_city.sql`, seeding a real Metroville PostGIS city with zones, roads, intersections, buildings, facilities, utilities, signals, and a baseline scenario.
 - **Live verification**:
-  - CARTO tile endpoint: HTTP 200.
-  - Database: 1 demo city, 5 roads and complete seeded infrastructure.
-  - Authenticated city API: 1 city returned.
-  - Authenticated GeoJSON map API: zones 1, roads 5, intersections 4, buildings 3, facilities 3, utilities 2, signals 2.
+  - The OpenStreetMap standard tile URL returned a decodable 256×256 PNG image (not just an HTTP success response).
+  - The [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/) was checked: the map uses the exact HTTPS endpoint, visible attribution, normal interactive viewport loading, and does not add prefetching or no-cache behavior.
+  - Browser-policy diagnosis: the app had no explicit referrer directive, but no restrictive directive was present. A real Chromium session against the built Vite preview loaded the map and its visible tile images; all 16 tile requests sent the app-origin `Referer`, no tile request sent `Cache-Control: no-cache` or `Pragma`, and all 16 responses were PNG images with HTTP 200 rendered by the browser. Vite now explicitly sends `Referrer-Policy: strict-origin-when-cross-origin`, and `index.html` declares the same policy for static builds.
+  - The reported block message was not reproduced against the built preview. The repository's browser requests comply; if it persists in the forwarded Codespaces browser, the forwarded browser's actual tile request/response must be inspected to determine whether an upstream proxy or client policy is changing it.
+  - Historical verification found a seeded demo city and complete map layers. Current live database has zero cities and infrastructure records; the seed migration is configured for fresh database initialization but was not rerun on the existing volume.
   - Backend health: database, PostGIS, and Python service reachable.
   - Socket.IO: live WebSocket handshake succeeded.
 - **Test verification**:
-  - Backend: 14 tests passed.
-  - Frontend: 6 tests passed and production build succeeded.
-  - Python: 14 tests passed.
+  - Frontend: all 6 tests passed; the map test verifies the configured OSM URL, attribution, and all 7 GeoJSON layer components.
+  - Production frontend build succeeded.
 - **Remaining limitation**:
-  - Production deployments must configure API/socket URLs and a reverse proxy if ports are not exposed through the frontend origin.
+  - The Compose frontend now proxies API/socket requests through Nginx. Non-Compose production deployments still need an equivalent same-origin proxy or explicit build-time API/socket configuration.
 
 ---
 

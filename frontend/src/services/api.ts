@@ -31,7 +31,6 @@ export async function registerApi(payload: {
   username: string;
   password: string;
   fullName: string;
-  role?: 'city_planner' | 'analyst' | 'viewer';
   organization?: string;
   jobTitle?: string;
 }): Promise<AuthPayload> {

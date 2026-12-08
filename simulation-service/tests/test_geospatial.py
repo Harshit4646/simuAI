@@ -1,5 +1,7 @@
 from unittest.mock import patch
+import geopandas as gpd
 import networkx as nx
+from shapely.geometry import Polygon
 from fastapi.testclient import TestClient
 from app.main import app
 from app.geospatial.virtual_city import generate_virtual_city
@@ -45,8 +47,9 @@ def test_osm_import_with_mocked_osmnx():
     mock_graph.add_node(2, x=77.210, y=28.614)
     mock_graph.add_edge(1, 2, osmid=101, name="Connaught Place", length=140.0)
 
+    empty_features = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
     with patch("app.geospatial.osm_importer.ox.graph_from_bbox", return_value=mock_graph), \
-         patch("app.geospatial.osm_importer.ox.features_from_bbox", side_effect=Exception("no pois")):
+         patch("app.geospatial.osm_importer.ox.features_from_bbox", return_value=empty_features):
         res = client.post(
             "/geospatial/import-osm",
             json={"north": 28.62, "south": 28.61, "east": 77.22, "west": 77.20},
@@ -56,3 +59,62 @@ def test_osm_import_with_mocked_osmnx():
     assert len(data["intersections"]) == 2
     assert len(data["roads"]) == 1
     assert data["osm_attribution"] == "© OpenStreetMap contributors (ODbL)"
+    assert data["buildings"] == []
+
+
+def test_osm_import_persists_bounded_building_footprints():
+    mock_graph = nx.MultiDiGraph()
+    mock_graph.add_node(1, x=77.209, y=28.613)
+    mock_graph.add_node(2, x=77.210, y=28.614)
+    mock_graph.add_edge(1, 2, osmid=101, name="Main Road", length=140.0)
+    features = gpd.GeoDataFrame(
+        [
+            {
+                "building": "commercial",
+                "building:levels": "5",
+                "height": "18m",
+                "name": "Market Hall",
+                "amenity": None,
+                "geometry": Polygon([
+                    (77.208, 28.612),
+                    (77.210, 28.612),
+                    (77.210, 28.614),
+                    (77.208, 28.614),
+                    (77.208, 28.612),
+                ]),
+            },
+            {
+                "building": None,
+                "amenity": "hospital",
+                "name": "City Hospital",
+                "geometry": Polygon([
+                    (77.211, 28.612),
+                    (77.212, 28.612),
+                    (77.212, 28.613),
+                    (77.211, 28.613),
+                    (77.211, 28.612),
+                ]),
+            },
+        ],
+        geometry="geometry",
+        crs="EPSG:4326",
+    )
+    with patch("app.geospatial.osm_importer.ox.graph_from_bbox", return_value=mock_graph), \
+         patch("app.geospatial.osm_importer.ox.features_from_bbox", return_value=features):
+        response = client.post(
+            "/geospatial/import-osm",
+            json={"north": 28.62, "south": 28.61, "east": 77.22, "west": 77.20},
+        )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data["buildings"]) == 1
+    building = data["buildings"][0]
+    assert building["name"] == "Market Hall"
+    assert building["category"] == "commercial"
+    assert building["floors"] == 5
+    assert building["height_meters"] == 18
+    assert building["height_is_estimated"] is False
+    assert len(building["footprint"][0]) == 5
+    assert len(data["facilities"]) == 1
+    assert data["facilities"][0]["facility_type"] == "hospital"

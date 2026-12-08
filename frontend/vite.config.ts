@@ -4,8 +4,12 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  envDir: '..',
   server: {
     port: 5173,
+    headers: {
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+    },
     proxy: {
       '/api': {
         target: 'http://localhost:5000',

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, MapPin, Save } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getCityApi, updateCityApi } from '../services/cityApi';
+import { getCityApi, getCityStatisticsApi, updateCityApi, type CityInfrastructureStatistics } from '../services/cityApi';
 import type { City } from '../types/city';
 
 export function CityDetailPage() {
@@ -11,6 +11,7 @@ export function CityDetailPage() {
   const canWrite = hasPermission('cities:write');
 
   const [city, setCity] = useState<City | null>(null);
+  const [statistics, setStatistics] = useState<CityInfrastructureStatistics | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [loading, setLoading] = useState(true);
@@ -21,9 +22,10 @@ export function CityDetailPage() {
   useEffect(() => {
     if (!id) return;
     setLoading(true);
-    void getCityApi(id)
-      .then((c) => {
+    void Promise.all([getCityApi(id), getCityStatisticsApi(id)])
+      .then(([c, cityStatistics]) => {
         setCity(c);
+        setStatistics(cityStatistics);
         setName(c.name);
         setDescription(c.description || '');
       })
@@ -85,6 +87,15 @@ export function CityDetailPage() {
         {city.osm_attribution && (
           <p className="mt-2 text-xs text-cyan-300">{city.osm_attribution}</p>
         )}
+        <div
+          role="group"
+          aria-label="Infrastructure statistics"
+          className="mt-4 grid grid-cols-3 gap-3 border-t border-slate-800 pt-4 text-xs"
+        >
+          <div className="text-slate-400">Buildings: <span className="font-semibold text-slate-100">{statistics?.buildings ?? 0}</span></div>
+          <div className="text-slate-400">Roads: <span className="font-semibold text-slate-100">{statistics?.roads ?? 0}</span></div>
+          <div className="text-slate-400">Facilities: <span className="font-semibold text-slate-100">{statistics?.facilities ?? 0}</span></div>
+        </div>
       </div>
 
       {canWrite && (

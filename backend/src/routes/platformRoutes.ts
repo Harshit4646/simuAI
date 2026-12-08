@@ -24,7 +24,7 @@ router.use((req: any, res, next) => {
 
 async function ensureCityOwner(cityId: string, userId: string, role: string) {
   const result = await pool.query(
-    `SELECT id FROM cities WHERE id = $1 AND ($2 = 'admin' OR owner_id = $3)`,
+    `SELECT id FROM cities WHERE id = $1 AND ($2 = 'admin' OR owner_id = $3 OR owner_id IS NULL)`,
     [cityId, role, userId]
   );
   if (!result.rows[0]) {
@@ -45,10 +45,28 @@ async function ensureEntityOwner(table: string, id: string, userId: string, role
   if (!tableName) throw new ApiError(500, 'Invalid infrastructure table');
   const result = await pool.query(
     `SELECT e.id FROM ${tableName} e JOIN cities c ON c.id=e.city_id
-     WHERE e.id=$1 AND ($2='admin' OR c.owner_id=$3)`,
+     WHERE e.id=$1 AND ($2='admin' OR c.owner_id=$3 OR c.owner_id IS NULL)`,
     [id, role, userId]
   );
   if (!result.rows[0]) throw new ApiError(404, 'Infrastructure asset not found or access denied');
+}
+
+async function ensureScenarioOwner(scenarioId: string, userId: string, role: string) {
+  const result = await pool.query(
+    `SELECT s.id FROM scenarios s JOIN cities c ON c.id=s.city_id
+     WHERE s.id=$1 AND ($2='admin' OR c.owner_id=$3 OR c.owner_id IS NULL)`,
+    [scenarioId, role, userId]
+  );
+  if (!result.rows[0]) throw new ApiError(404, 'Scenario not found or access denied');
+}
+
+async function ensureScenarioInCity(scenarioId: string, cityId: string, userId: string, role: string) {
+  await ensureCityOwner(cityId, userId, role);
+  const result = await pool.query(
+    `SELECT id FROM scenarios WHERE id=$1 AND city_id=$2`,
+    [scenarioId, cityId]
+  );
+  if (!result.rows[0]) throw new ApiError(404, 'Scenario not found in this city');
 }
 
 router.get('/infrastructure/:cityId', requirePermission('cities:read'), async (req: any, res, next) => {
@@ -225,24 +243,25 @@ router.get('/scenarios/:cityId', requirePermission('scenarios:write'), async(req
 });
 
 router.post('/scenarios', requirePermission('scenarios:write'), async(req:any,res,next)=>{
- try{await ensureCityOwner(req.body.cityId,req.user.id,req.user.role);const r=await pool.query(`INSERT INTO scenarios(city_id,created_by,name,description,parent_scenario_id,is_baseline,status)
+ try{if(req.body.parentScenarioId)await ensureScenarioInCity(req.body.parentScenarioId,req.body.cityId,req.user.id,req.user.role);else await ensureCityOwner(req.body.cityId,req.user.id,req.user.role);const r=await pool.query(`INSERT INTO scenarios(city_id,created_by,name,description,parent_scenario_id,is_baseline,status)
   VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
   [req.body.cityId,req.user.id,req.body.name,req.body.description||null,req.body.parentScenarioId||null,false,req.body.status||'draft']);res.status(201).json({success:true,data:{scenario:r.rows[0]}});}catch(err){next(err);}
 });
 
 router.post('/scenarios/:id/changes', requirePermission('scenarios:write'), async(req:any,res,next)=>{
- try{const b=req.body;const r=await pool.query(`INSERT INTO scenario_changes(scenario_id,target_entity_type,target_entity_id,action_type,change_payload,applied_order)
+ try{await ensureScenarioOwner(req.params.id,req.user.id,req.user.role);const b=req.body;const r=await pool.query(`INSERT INTO scenario_changes(scenario_id,target_entity_type,target_entity_id,action_type,change_payload,applied_order)
   VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,
   [req.params.id,b.targetEntityType,b.targetEntityId||null,b.actionType,b.changePayload||{},b.appliedOrder||1]);res.status(201).json({success:true,data:{change:r.rows[0]}});}catch(err){next(err);}
 });
 
 router.get('/scenarios/:id/changes', requirePermission('scenarios:write'), async(req:any,res,next)=>{
- try{const r=await pool.query(`SELECT * FROM scenario_changes WHERE scenario_id=$1 ORDER BY applied_order,created_at`,[req.params.id]);res.json({success:true,data:{changes:r.rows}});}catch(err){next(err);}
+ try{await ensureScenarioOwner(req.params.id,req.user.id,req.user.role);const r=await pool.query(`SELECT * FROM scenario_changes WHERE scenario_id=$1 ORDER BY applied_order,created_at`,[req.params.id]);res.json({success:true,data:{changes:r.rows}});}catch(err){next(err);}
 });
 
 router.post('/traffic/simulations', requirePermission('simulations:run'), validateBody(createTrafficSimulationSchema), async(req:any,res,next)=>{
  try{
-  await ensureCityOwner(req.body.cityId,req.user.id,req.user.role);
+  if(req.body.scenarioId)await ensureScenarioInCity(req.body.scenarioId,req.body.cityId,req.user.id,req.user.role);
+  else await ensureCityOwner(req.body.cityId,req.user.id,req.user.role);
   const run=await pool.query(`INSERT INTO simulation_runs
    (city_id,scenario_id,triggered_by,simulation_type,status,parameters,assumptions,started_at)
    VALUES($1,$2,$3,'traffic','queued',$4,$5,NOW()) RETURNING *`,
@@ -349,7 +368,8 @@ router.post('/simulations/run', requirePermission('simulations:run'), async(req:
  const client=await pool.connect();
  try{
   const b=req.body;
-  await ensureCityOwner(b.cityId,req.user.id,req.user.role);
+   if(b.scenarioId)await ensureScenarioInCity(b.scenarioId,b.cityId,req.user.id,req.user.role);
+   else await ensureCityOwner(b.cityId,req.user.id,req.user.role);
   await client.query('BEGIN');
   const run=await client.query(`INSERT INTO simulation_runs(city_id,scenario_id,triggered_by,simulation_type,status,parameters,assumptions,started_at)
    VALUES($1,$2,$3,$4,'running',$5,$6,NOW()) RETURNING *`,
@@ -418,7 +438,7 @@ router.get('/recommendations/:cityId', requirePermission('cities:read'), async(r
 });
 
 router.patch('/recommendations/:id/approval', requirePermission('scenarios:write'), async(req:any,res,next)=>{
- try{if(!['pending','approved','rejected','applied'].includes(req.body.status))throw Object.assign(new Error('Invalid approval status'),{statusCode:400});const r=await pool.query(`UPDATE recommendations SET approval_status=$2 WHERE id=$1 RETURNING *`,[req.params.id,req.body.status]);if(!r.rows[0])throw Object.assign(new Error('Recommendation not found'),{statusCode:404});res.json({success:true,data:{recommendation:r.rows[0]}});}catch(err){next(err);}
+ try{if(!['pending','approved','rejected','applied'].includes(req.body.status))throw new ApiError(400,'Invalid approval status');const recommendation=await pool.query(`SELECT city_id FROM recommendations WHERE id=$1`,[req.params.id]);if(!recommendation.rows[0])throw new ApiError(404,'Recommendation not found');await ensureCityOwner(recommendation.rows[0].city_id,req.user.id,req.user.role);const r=await pool.query(`UPDATE recommendations SET approval_status=$2 WHERE id=$1 RETURNING *`,[req.params.id,req.body.status]);res.json({success:true,data:{recommendation:r.rows[0]}});}catch(err){next(err);}
 });
 
 export default router;

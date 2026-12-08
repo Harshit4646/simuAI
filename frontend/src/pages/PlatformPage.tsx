@@ -478,7 +478,10 @@ function TrafficResults({ run, roads, city }: { run: any; roads: any[]; city?: C
       <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
         <div className="h-[420px] overflow-hidden rounded-xl border border-slate-800">
           <MapContainer center={center} zoom={13} className="h-full w-full">
-            <TileLayer attribution='&copy; OpenStreetMap contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+            <TileLayer
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+              url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+            />
             {roadFeatures.length > 0 && (
               <GeoJSON
                 data={{ type: 'FeatureCollection', features: roadFeatures } as never}

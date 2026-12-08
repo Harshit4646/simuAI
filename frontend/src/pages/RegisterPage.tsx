@@ -12,7 +12,6 @@ export function RegisterPage() {
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<'city_planner' | 'analyst' | 'viewer'>('city_planner');
   const [organization, setOrganization] = useState('');
   const [jobTitle, setJobTitle] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -47,7 +46,6 @@ export function RegisterPage() {
         username: username.trim(),
         email: email.trim(),
         password,
-        role,
         organization: organization.trim() || undefined,
         jobTitle: jobTitle.trim() || undefined,
       });
@@ -159,23 +157,7 @@ export function RegisterPage() {
             </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div>
-              <label htmlFor="role" className="block text-xs font-medium text-slate-300">
-                Role
-              </label>
-              <select
-                id="role"
-                value={role}
-                onChange={(e) => setRole(e.target.value as 'city_planner' | 'analyst' | 'viewer')}
-                className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-sm text-slate-100 focus:border-cyan-500 focus:outline-none"
-              >
-                <option value="city_planner">City Planner</option>
-                <option value="analyst">Analyst</option>
-                <option value="viewer">Viewer</option>
-              </select>
-            </div>
-
+          <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="organization" className="block text-xs font-medium text-slate-300">
                 Organization (Optional)

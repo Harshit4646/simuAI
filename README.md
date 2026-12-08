@@ -38,12 +38,17 @@ SimuCity-AI/
    ```bash
    node scripts/migrate.mjs
    ```
+   For a fresh containerized setup, `docker compose up --build` initializes the database from the ordered migration files. Docker's init scripts only run on an empty data volume; use `node scripts/migrate.mjs` for an existing database.
 
 3. **Start Python Simulation Service (Port 8000)**
    ```bash
    cd simulation-service
-   .venv\Scripts\uvicorn app.main:app --reload --port 8000
+   python -m venv .venv
+   # Activate .venv for your shell, then install requirements and run:
+   pip install -r requirements.txt
+   uvicorn app.main:app --reload --port 8000
    ```
+   On Windows, activate with `.venv\Scripts\activate`; on macOS/Linux, use `source .venv/bin/activate`.
 
 4. **Start Node.js Backend API (Port 5000)**
    ```bash
@@ -73,4 +78,4 @@ SimuCity-AI/
 
 - **Backend**: `cd backend && npm test`
 - **Frontend**: `cd frontend && npm test`
-- **Python Simulation Service**: `cd simulation-service && .venv\Scripts\pytest`
+- **Python Simulation Service**: activate its `.venv`, then run `pytest`

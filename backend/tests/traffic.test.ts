@@ -3,6 +3,7 @@ import request from 'supertest';
 import { createApp } from '../src/app';
 import { signAccessToken } from '../src/services/authService';
 import type { PublicUser } from '../src/repositories/userRepository';
+import { pool } from '../src/config/database';
 
 const plannerId = '11111111-1111-4111-8111-111111111111';
 const cityId = '33333333-3333-4333-8333-333333333333';
@@ -114,5 +115,25 @@ describe('Phase 5 traffic API', () => {
       });
     expect(res.status).toBe(202);
     expect(res.body.data.run.status).toBe('queued');
+    expect(pool.query).toHaveBeenCalledWith(
+      expect.stringContaining('owner_id IS NULL'),
+      [cityId, 'city_planner', plannerId]
+    );
+  });
+
+  it('rejects a scenario that does not belong to the selected city', async () => {
+    const res = await request(app)
+      .post('/api/traffic/simulations')
+      .set('Authorization', `Bearer ${plannerToken}`)
+      .send({
+        cityId,
+        scenarioId: '55555555-5555-4555-8555-555555555555',
+        trafficProfile: 'normal',
+        durationMinutes: 30,
+        trafficDemand: 240,
+      });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe('Scenario not found in this city');
   });
 });

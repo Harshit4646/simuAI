@@ -45,7 +45,7 @@ vi.mock('../services/cityApi', () => ({
 import { Map2DPage } from '../pages/Map2DPage';
 
 describe('2D city map', () => {
-  it('loads the real city selection and uses the configurable CARTO basemap', async () => {
+  it('loads the real city selection and uses the configurable OpenStreetMap basemap', async () => {
     render(
       <MemoryRouter>
         <Map2DPage />
@@ -54,6 +54,10 @@ describe('2D city map', () => {
 
     await waitFor(() => expect(screen.getByRole('option', { name: 'Metroville Demo' })).toBeInTheDocument());
     expect(screen.getByRole('combobox', { name: 'Select city' })).toHaveValue('10000000-0000-4000-8000-000000000001');
-    expect(String(tileProps.url)).toContain('basemaps.cartocdn.com/light_all');
+    expect(tileProps.url).toBe(import.meta.env.VITE_MAP_TILE_URL);
+    expect(String(tileProps.url)).toBe('https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+    expect(String(tileProps.attribution)).toContain('openstreetmap.org/copyright');
+    expect(String(tileProps.attribution)).toContain('OpenStreetMap</a> contributors');
+    await waitFor(() => expect(screen.getAllByTestId('geojson-layer')).toHaveLength(7));
   });
 });
