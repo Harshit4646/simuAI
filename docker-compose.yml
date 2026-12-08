@@ -29,6 +29,7 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-none}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      BUILDING_FLOOR_HEIGHT_METERS: ${BUILDING_FLOOR_HEIGHT_METERS:-3.4}
     ports:
       - "8000:8000"
     depends_on:
@@ -47,6 +48,7 @@ services:
       SIMULATION_SERVICE_URL: http://simulation-service:8000
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production-32chars-minimum}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      BUILDING_FLOOR_HEIGHT_METERS: ${BUILDING_FLOOR_HEIGHT_METERS:-3.4}
     ports:
       - "5000:5000"
     depends_on:
@@ -58,6 +60,12 @@ services:
   frontend:
     build:
       context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+        VITE_SOCKET_URL: ${VITE_SOCKET_URL:-}
+        VITE_MAP_TILE_URL: ${VITE_MAP_TILE_URL:-https://tile.openstreetmap.org/{z}/{x}/{y}.png}
+        VITE_CESIUM_ION_TOKEN: ${VITE_CESIUM_ION_TOKEN:-}
+        VITE_BUILDING_FLOOR_HEIGHT_METERS: ${BUILDING_FLOOR_HEIGHT_METERS:-3.4}
     container_name: simucity-frontend
     restart: unless-stopped
     ports:

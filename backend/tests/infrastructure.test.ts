@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app';
+import { pool } from '../src/config/database';
 import { signAccessToken } from '../src/services/authService';
 import type { PublicUser } from '../src/repositories/userRepository';
 
@@ -113,5 +114,68 @@ describe('Phase 4 infrastructure APIs', () => {
       });
     expect(res.status).toBe(201);
     expect(res.body.data.road.name).toBe('Main Road');
+  });
+
+  it('persists user-drawn building footprints and longitude/latitude in the documented order', async () => {
+    const footprint = {
+      type: 'Polygon',
+      coordinates: [[[77.1, 28.6], [77.11, 28.6], [77.11, 28.61], [77.1, 28.61], [77.1, 28.6]]],
+    };
+    const query = vi.mocked(pool.query);
+    query.mockResolvedValueOnce({
+      rows: [{ id: '33333333-3333-4333-8333-333333333333', city_type: 'virtual' }],
+      rowCount: 1,
+    } as never);
+    query.mockResolvedValueOnce({
+      rows: [{ id: 'building-1', footprint_is_estimated: true }],
+      rowCount: 1,
+    } as never);
+
+    const res = await request(app)
+      .post('/api/buildings')
+      .set('Authorization', `Bearer ${plannerToken}`)
+      .send({
+        cityId: '33333333-3333-4333-8333-333333333333',
+        name: 'User Drawn Building',
+        category: 'commercial',
+        floors: 5,
+        lat: 28.605,
+        lng: 77.105,
+        footprint,
+      });
+
+    expect(res.status).toBe(201);
+    const insertCall = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO buildings'));
+    expect(insertCall?.[0]).toContain('ST_GeomFromGeoJSON($12)');
+    expect(insertCall?.[0]).toContain('ST_MakePoint($13,$14)');
+    expect(insertCall?.[1]).toEqual(expect.arrayContaining([
+      JSON.stringify(footprint),
+      77.105,
+      28.605,
+    ]));
+  });
+
+  it('rejects writes to imported OSM cities before issuing an infrastructure insert', async () => {
+    vi.mocked(pool.query).mockResolvedValueOnce({
+      rows: [{ id: '33333333-3333-4333-8333-333333333333', city_type: 'real_osm' }],
+      rowCount: 1,
+    } as never);
+    const res = await request(app)
+      .post('/api/buildings')
+      .set('Authorization', `Bearer ${plannerToken}`)
+      .send({
+        cityId: '33333333-3333-4333-8333-333333333333',
+        category: 'residential',
+        lat: 28.6,
+        lng: 77.1,
+        footprint: {
+          type: 'Polygon',
+          coordinates: [[[77.1, 28.6], [77.11, 28.6], [77.11, 28.61], [77.1, 28.61], [77.1, 28.6]]],
+        },
+      });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error.message).toMatch(/read-only/i);
+    expect(pool.query).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO buildings'), expect.anything());
   });
 });

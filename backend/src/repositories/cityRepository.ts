@@ -1,4 +1,5 @@
 import { pool, query } from '../config/database';
+import { env } from '../config/env';
 
 export interface CityRecord {
   id: string;
@@ -261,20 +262,27 @@ export async function persistGeneratedCity(params: {
     // Buildings
     for (const b of params.payload.buildings) {
       const zoneId = typeof b.zone_index === 'number' ? zoneIds[b.zone_index] ?? null : null;
+      const sourceFootprint = b.footprint;
+      const footprint = sourceFootprint && typeof sourceFootprint === 'object'
+        ? 'type' in sourceFootprint
+          ? sourceFootprint
+          : { type: 'Polygon', coordinates: sourceFootprint }
+        : null;
       await client.query(
-        `INSERT INTO buildings (city_id, zone_id, name, category, floors, height_meters, height_is_estimated, estimated_occupants, energy_profile, footprint, centroid)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ST_SetSRID(ST_GeomFromGeoJSON($10), 4326), ST_SetSRID(ST_MakePoint($11, $12), 4326))`,
+        `INSERT INTO buildings (city_id, zone_id, name, category, floors, height_meters, height_is_estimated, footprint_is_estimated, estimated_occupants, energy_profile, footprint, centroid)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ST_SetSRID(ST_GeomFromGeoJSON($11), 4326), ST_SetSRID(ST_MakePoint($12, $13), 4326))`,
         [
           city.id,
           zoneId,
           b.name ?? null,
           b.category ?? 'residential',
-          b.floors ?? 2,
-          b.height_meters ?? 8.0,
+          b.floors ?? null,
+          b.height_meters ?? null,
           b.height_is_estimated ?? true,
+          b.footprint_is_estimated ?? true,
           b.estimated_occupants ?? 20,
           b.energy_profile ?? 'standard',
-          b.footprint ? JSON.stringify({ type: 'Polygon', coordinates: b.footprint }) : null,
+          footprint ? JSON.stringify(footprint) : null,
           b.lng,
           b.lat,
         ]
@@ -346,8 +354,20 @@ export async function getCityMapGeoJSON(cityId: string) {
       `SELECT id, name, intersection_type, has_signal, ST_AsGeoJSON(geom) AS geom_geojson FROM intersections WHERE city_id = $1`,
       [cityId]
     ),
-    query<{ id: string; name: string | null; category: string; floors: number; height_meters: number; estimated_occupants: number; geom_geojson: string }>(
-      `SELECT id, name, category, floors, height_meters, estimated_occupants, ST_AsGeoJSON(COALESCE(footprint, centroid)) AS geom_geojson FROM buildings WHERE city_id = $1`,
+    query<{
+      id: string;
+      name: string | null;
+      category: string;
+      floors: number | null;
+      height_meters: number | null;
+      height_is_estimated: boolean;
+      footprint_is_estimated: boolean;
+      estimated_occupants: number;
+      geom_geojson: string;
+    }>(
+      `SELECT id, name, category, floors, height_meters, height_is_estimated, footprint_is_estimated, estimated_occupants,
+              ST_AsGeoJSON(COALESCE(footprint, centroid)) AS geom_geojson
+       FROM buildings WHERE city_id = $1`,
       [cityId]
     ),
     query<{ id: string; name: string; facility_type: string; capacity: number; geom_geojson: string }>(
@@ -417,6 +437,8 @@ export async function getCityMapGeoJSON(cityId: string) {
         category: r.category,
         floors: r.floors,
         heightMeters: r.height_meters,
+        heightIsEstimated: r.height_is_estimated,
+        footprintIsEstimated: r.footprint_is_estimated,
         estimatedOccupants: r.estimated_occupants,
       })),
       facilities: toCollection(facRes.rows, (r) => ({
@@ -463,7 +485,7 @@ export async function addBuildingToCity(
   cityId: string,
   input: { name: string; category: string; floors: number; estimatedOccupants: number; lat: number; lng: number }
 ) {
-  const heightMeters = Number((input.floors * 3.4).toFixed(1));
+  const heightMeters = Number((input.floors * env.buildingFloorHeightMeters).toFixed(1));
   const res = await query<{ id: string; name: string; category: string }>(
     `INSERT INTO buildings (city_id, name, category, floors, height_meters, height_is_estimated, estimated_occupants, centroid)
      VALUES ($1, $2, $3, $4, $5, TRUE, $6, ST_SetSRID(ST_MakePoint($7, $8), 4326))

@@ -11,6 +11,10 @@ export async function createFacility(payload: {
   const { data } = await apiClient.post('/facilities', payload);
   return data.data.facility;
 }
+export async function updateFacility(id: string, payload: Record<string, unknown>) {
+  const { data } = await apiClient.patch(`/facilities/${id}`, payload);
+  return data.data.facility;
+}
 
 export async function deleteFacility(id: string) {
   await apiClient.delete(`/facilities/${id}`);
@@ -22,14 +26,24 @@ export async function createIntersection(payload: {
   const { data } = await apiClient.post('/intersections', payload);
   return data.data.intersection;
 }
+export async function updateIntersection(id: string, payload: Record<string, unknown>) {
+  const { data } = await apiClient.patch(`/intersections/${id}`, payload);
+  return data.data.intersection;
+}
 export async function deleteIntersection(id: string) {
   await apiClient.delete(`/intersections/${id}`);
 }
 
 export async function createBuilding(payload: {
-  cityId: string; name?: string; category: string; floors: number; estimatedOccupants: number; lat: number; lng: number;
+  cityId: string; name?: string; category: string; floors?: number; heightMeters?: number;
+  heightIsEstimated?: boolean; footprintIsEstimated?: boolean; estimatedOccupants: number; lat: number; lng: number;
+  footprint?: { type: 'Polygon' | 'MultiPolygon'; coordinates: unknown };
 }) {
   const { data } = await apiClient.post('/buildings', payload);
+  return data.data.building;
+}
+export async function updateBuilding(id: string, payload: Record<string, unknown>) {
+  const { data } = await apiClient.patch(`/buildings/${id}`, payload);
   return data.data.building;
 }
 export async function deleteBuilding(id: string) {
@@ -40,6 +54,10 @@ export async function createUtility(payload: {
   cityId: string; name: string; assetType: string; capacityValue: number; capacityUnit: string; status: string; lat: number; lng: number;
 }) {
   const { data } = await apiClient.post('/utilities', payload);
+  return data.data.utility;
+}
+export async function updateUtility(id: string, payload: Record<string, unknown>) {
+  const { data } = await apiClient.patch(`/utilities/${id}`, payload);
   return data.data.utility;
 }
 export async function deleteUtility(id: string) {

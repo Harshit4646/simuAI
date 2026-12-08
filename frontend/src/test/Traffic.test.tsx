@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { PlatformPage } from '../pages/PlatformPage';
+
+vi.mock('../context/AuthContext', () => ({
+  useAuth: () => ({
+    hasPermission: () => true,
+  }),
+}));
 
 vi.mock('../services/cityApi', () => ({
   listCitiesApi: vi.fn(async () => ({
@@ -55,7 +62,11 @@ vi.mock('../services/platformApi', () => ({
 
 describe('Phase 5 traffic frontend', () => {
   it('renders traffic configuration and start action', async () => {
-    render(<PlatformPage module="traffic" />);
+    render(
+      <MemoryRouter>
+        <PlatformPage module="traffic" />
+      </MemoryRouter>
+    );
     await waitFor(() => expect(screen.getByText('Traffic scenario')).toBeInTheDocument());
     expect(screen.getByText('Duration (minutes)')).toBeInTheDocument();
     expect(screen.getByText('Synthetic vehicle demand')).toBeInTheDocument();

@@ -4,8 +4,14 @@ import { jsPDF } from 'jspdf';
 import { GeoJSON, MapContainer, TileLayer } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid } from 'recharts';
+import { Link } from 'react-router-dom';
 import { listCitiesApi } from '../services/cityApi';
-import { CesiumCityViewer } from '../components/CesiumCityViewer';
+import {
+  CesiumCityViewer,
+  type CreateInfrastructurePayload,
+  type UpdateInfrastructurePayload,
+} from '../components/CesiumCityViewer';
+import { useAuth } from '../context/AuthContext';
 import {
   addScenarioChange,
   createBuilding,
@@ -13,7 +19,6 @@ import {
   createIntersection,
   createRoad,
   createScenario as createScenarioApi,
-  createTrafficSignal,
   createUtility,
   deleteBuilding,
   deleteFacility,
@@ -29,7 +34,11 @@ import {
   listTrafficSimulations,
   runSimulation,
   startTrafficSimulation,
+  updateBuilding,
+  updateFacility,
+  updateIntersection,
   updateRoad,
+  updateUtility,
 } from '../services/platformApi';
 import type { City } from '../types/city';
 
@@ -47,6 +56,8 @@ const titles: Record<Module, string> = {
 };
 
 export function PlatformPage({ module }: { module: Module }) {
+  const { hasPermission } = useAuth();
+  const canWrite = hasPermission('cities:write');
   const [cities, setCities] = useState<City[]>([]);
   const [cityId, setCityId] = useState('');
   const [data, setData] = useState<any>(null);
@@ -164,45 +175,16 @@ export function PlatformPage({ module }: { module: Module }) {
     }
   };
 
-  const addHospital = async () => {
-    if (!cityId) return;
-    const city = cities.find((item) => item.id === cityId);
-    if (!city) return;
-    setLoading(true);
-    try {
-      await createFacility({ cityId, name: 'New Community Hospital', facilityType: 'hospital',
-        capacity: 180, radius: 2500, lat: city.center_lat, lng: city.center_lng });
-      setData(await getInfrastructure(cityId));
-    } catch (err: any) {
-      setError(err?.response?.data?.error?.message || err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const removeFacility = async (id: string) => {
     await deleteFacility(id);
     setData(await getInfrastructure(cityId));
   };
 
-  const refreshInfrastructure = async () => setData(await getInfrastructure(cityId));
-
-  const addRoad = async () => {
-    const city = cities.find((item) => item.id === cityId);
-    if (!city) return;
-    await createRoad({
-      cityId,
-      name: 'New Secondary Road',
-      roadClass: 'secondary',
-      lanes: 2,
-      speedLimit: 50,
-      capacity: 1200,
-      length: 100,
-      oneWay: false,
-      status: 'open',
-      coordinates: [[city.center_lng - 0.002, city.center_lat], [city.center_lng + 0.002, city.center_lat]],
-    });
-    await refreshInfrastructure();
+  const refreshInfrastructure = async () => {
+    const latest = await getInfrastructure(cityId);
+    setData(latest);
+    setLoadedDataCityId(cityId);
+    return latest;
   };
 
   const closeRoad = async (id: string) => {
@@ -210,49 +192,22 @@ export function PlatformPage({ module }: { module: Module }) {
     await refreshInfrastructure();
   };
 
-  const addIntersection = async () => {
-    const city = cities.find((item) => item.id === cityId);
-    if (!city) return;
-    await createIntersection({
-      cityId, name: 'New Intersection', intersectionType: 'signalized',
-      hasSignal: true, lat: city.center_lat, lng: city.center_lng,
-    });
+  const createFromDigitalTwin = async (payload: CreateInfrastructurePayload) => {
+    if (!cityId || payload.cityId !== cityId) throw new Error('The selected city changed; placement was not saved.');
+    if (payload.kind === 'building') await createBuilding(payload);
+    else if (payload.kind === 'road') await createRoad(payload);
+    else if (payload.kind === 'intersection') await createIntersection(payload);
+    else if (payload.kind === 'facility') await createFacility(payload);
+    else await createUtility(payload);
     await refreshInfrastructure();
   };
 
-  const addBuilding = async () => {
-    const city = cities.find((item) => item.id === cityId);
-    if (!city) return;
-    await createBuilding({
-      cityId, name: 'New Mixed Building', category: 'mixed', floors: 4,
-      estimatedOccupants: 80, lat: city.center_lat + 0.001, lng: city.center_lng + 0.001,
-    });
-    await refreshInfrastructure();
-  };
-
-  const addUtility = async () => {
-    const city = cities.find((item) => item.id === cityId);
-    if (!city) return;
-    await createUtility({
-      cityId, name: 'New Electricity Substation', assetType: 'electricity_substation',
-      capacityValue: 20, capacityUnit: 'MW', status: 'active',
-      lat: city.center_lat - 0.001, lng: city.center_lng - 0.001,
-    });
-    await refreshInfrastructure();
-  };
-
-  const addTrafficSignal = async () => {
-    if (!data?.intersections?.[0]) return;
-    await createTrafficSignal({
-      cityId,
-      intersectionId: data.intersections[0].id,
-      cycleSeconds: 90,
-      greenNsSeconds: 40,
-      greenEwSeconds: 40,
-      yellowSeconds: 5,
-      isAdaptive: false,
-      status: 'active',
-    });
+  const updateFromDigitalTwin = async (payload: UpdateInfrastructurePayload) => {
+    if (payload.kind === 'building') await updateBuilding(payload.id, payload.changes);
+    else if (payload.kind === 'road') await updateRoad(payload.id, payload.changes);
+    else if (payload.kind === 'intersection') await updateIntersection(payload.id, payload.changes);
+    else if (payload.kind === 'facility') await updateFacility(payload.id, payload.changes);
+    else await updateUtility(payload.id, payload.changes);
     await refreshInfrastructure();
   };
 
@@ -376,18 +331,19 @@ export function PlatformPage({ module }: { module: Module }) {
           <h2 className="text-sm font-semibold text-slate-300">Infrastructure inventory</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">{infraRows.map(([label, value]) => <Metric key={String(label)} label={String(label)} value={value as number} />)}
             <Metric label="Traffic signals" value={data?.signals?.length || 0} /></div>
-          <div className="flex flex-wrap gap-2">
-            <button onClick={addRoad} className="flex items-center gap-2 rounded-lg border border-cyan-700 px-3 py-2 text-sm text-cyan-300"><Plus className="h-4 w-4" /> Road</button>
-            <button onClick={addIntersection} className="flex items-center gap-2 rounded-lg border border-cyan-700 px-3 py-2 text-sm text-cyan-300"><Plus className="h-4 w-4" /> Intersection</button>
-            <button onClick={addBuilding} className="flex items-center gap-2 rounded-lg border border-cyan-700 px-3 py-2 text-sm text-cyan-300"><Plus className="h-4 w-4" /> Building</button>
-            <button onClick={addHospital} className="flex items-center gap-2 rounded-lg border border-cyan-700 px-3 py-2 text-sm text-cyan-300"><Plus className="h-4 w-4" /> Public facility</button>
-            <button onClick={addUtility} className="flex items-center gap-2 rounded-lg border border-cyan-700 px-3 py-2 text-sm text-cyan-300"><Plus className="h-4 w-4" /> Utility asset</button>
-            <button onClick={addTrafficSignal} disabled={!data?.intersections?.length} className="flex items-center gap-2 rounded-lg border border-cyan-700 px-3 py-2 text-sm text-cyan-300 disabled:opacity-50"><Plus className="h-4 w-4" /> Traffic signal</button>
-          </div>
+          {cities.find((item) => item.id === cityId)?.city_type === 'real_osm' ? (
+            <p className="rounded-lg border border-amber-800/60 bg-amber-950/30 px-4 py-3 text-sm text-amber-200">
+              Imported OpenStreetMap infrastructure is read-only.
+            </p>
+          ) : (
+            <Link to="/twin-3d" className="inline-flex items-center gap-2 rounded-lg border border-cyan-700 px-3 py-2 text-sm text-cyan-300">
+              <Plus className="h-4 w-4" /> Open the 3D editor to place infrastructure
+            </Link>
+          )}
           <div className="grid gap-4 lg:grid-cols-2">
             <InventoryCard title="Roads" items={data?.roads?.map((item: any) => ({ id: item.id, name: item.name, meta: `${item.road_class} · ${item.status}` }))} onDelete={async (id) => { await deleteRoad(id); await refreshInfrastructure(); }} onSecondary={closeRoad} secondaryLabel="Close" />
             <InventoryCard title="Intersections" items={data?.intersections?.map((item: any) => ({ id: item.id, name: item.name || 'Unnamed intersection', meta: item.intersection_type }))} onDelete={async (id) => { await deleteIntersection(id); await refreshInfrastructure(); }} />
-            <InventoryCard title="Buildings" items={data?.buildings?.map((item: any) => ({ id: item.id, name: item.name || 'Unnamed building', meta: `${item.category} · ${item.floors} floors` }))} onDelete={async (id) => { await deleteBuilding(id); await refreshInfrastructure(); }} />
+            <InventoryCard title="Buildings" items={data?.buildings?.map((item: any) => ({ id: item.id, name: item.name || 'Unnamed building', meta: `${item.category} · ${item.floors ?? 'unknown'} floors` }))} onDelete={async (id) => { await deleteBuilding(id); await refreshInfrastructure(); }} />
             <InventoryCard title="Public facilities" items={data?.facilities?.map((item: any) => ({ id: item.id, name: item.name, meta: `${item.facility_type} · ${item.status}` }))} onDelete={removeFacility} />
             <InventoryCard title="Utility assets" items={data?.utilities?.map((item: any) => ({ id: item.id, name: item.name, meta: `${item.asset_type} · ${item.capacity_value} ${item.capacity_unit}` }))} onDelete={async (id) => { await deleteUtility(id); await refreshInfrastructure(); }} />
             <InventoryCard title="Traffic signals" items={data?.signals?.map((item: any) => ({ id: item.id, name: `Signal ${item.id.slice(0, 8)}`, meta: `${item.cycle_seconds}s · ${item.status}` }))} onDelete={async (id) => { await deleteTrafficSignal(id); await refreshInfrastructure(); }} />
@@ -437,6 +393,9 @@ export function PlatformPage({ module }: { module: Module }) {
           <CesiumCityViewer
             city={cities.find((city) => city.id === cityId) || null}
             infrastructure={loadedDataCityId === cityId ? data : null}
+            canEdit={canWrite && cities.find((city) => city.id === cityId)?.city_type === 'virtual'}
+            onCreate={createFromDigitalTwin}
+            onUpdate={updateFromDigitalTwin}
           />
           {loading && (
             <div role="status" className="absolute left-3 top-3 z-10 rounded-md bg-slate-950/90 px-3 py-2 text-sm text-slate-200">
@@ -552,7 +511,7 @@ function InventoryCard({
 }: {
   title: string;
   items?: Array<{ id: string; name: string; meta: string }>;
-  onDelete: (id: string) => Promise<void>;
+  onDelete?: (id: string) => Promise<void>;
   onSecondary?: (id: string) => Promise<void>;
   secondaryLabel?: string;
 }) {
@@ -573,9 +532,11 @@ function InventoryCard({
                 {onSecondary && (
                   <button onClick={() => void onSecondary(item.id)} className="rounded border border-amber-700 px-2 py-1 text-xs text-amber-300">{secondaryLabel}</button>
                 )}
-                <button onClick={() => void onDelete(item.id)} className="text-slate-500 hover:text-red-400" aria-label={`Delete ${item.name}`}>
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                {onDelete && (
+                  <button onClick={() => void onDelete(item.id)} className="text-slate-500 hover:text-red-400" aria-label={`Delete ${item.name}`}>
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             </div>
           ))}

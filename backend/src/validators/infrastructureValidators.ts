@@ -2,6 +2,29 @@ import { z } from 'zod';
 
 const lat = z.number().min(-90).max(90);
 const lng = z.number().min(-180).max(180);
+const position = z.tuple([lng, lat]);
+const linearRing = z.array(position).min(4).superRefine((coordinates, context) => {
+  const first = coordinates[0];
+  const last = coordinates[coordinates.length - 1];
+  if (first[0] !== last[0] || first[1] !== last[1]) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Polygon rings must be closed.' });
+  }
+});
+const polygonGeometrySchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('Polygon'), coordinates: z.array(linearRing).min(1) }),
+  z.object({ type: z.literal('MultiPolygon'), coordinates: z.array(z.array(linearRing).min(1)).min(1) }),
+]);
+const validateCoordinatePair = (
+  value: { lat?: number; lng?: number },
+  context: z.RefinementCtx
+) => {
+  if ((value.lat === undefined) !== (value.lng === undefined)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Latitude and longitude must be provided together.',
+    });
+  }
+};
 
 export const createRoadSchema = z.object({
   cityId: z.string().uuid(),
@@ -13,7 +36,7 @@ export const createRoadSchema = z.object({
   length: z.number().positive().default(100),
   oneWay: z.boolean().default(false),
   status: z.enum(['open', 'closed', 'restricted']).default('open'),
-  coordinates: z.array(z.array(z.number()).length(2)).min(2),
+  coordinates: z.array(position).min(2),
 });
 
 export const updateRoadSchema = z.object({
@@ -24,6 +47,7 @@ export const updateRoadSchema = z.object({
   capacity: z.number().int().positive().optional(),
   length: z.number().positive().optional(),
   status: z.enum(['open', 'closed', 'restricted']).optional(),
+  coordinates: z.array(position).min(2).optional(),
 });
 
 export const createIntersectionSchema = z.object({
@@ -43,20 +67,22 @@ export const updateIntersectionSchema = z.object({
   hasSignal: z.boolean().optional(),
   lat: lat.optional(),
   lng: lng.optional(),
-});
+}).superRefine(validateCoordinatePair);
 
 export const createBuildingSchema = z.object({
   cityId: z.string().uuid(),
   zoneId: z.string().uuid().nullable().optional(),
   name: z.string().trim().max(150).optional(),
   category: z.enum(['residential', 'commercial', 'industrial', 'public', 'mixed']).default('residential'),
-  floors: z.number().int().min(1).max(200).default(2),
+  floors: z.number().int().min(1).max(200).nullable().optional(),
   heightMeters: z.number().positive().max(1000).optional(),
   heightIsEstimated: z.boolean().default(true),
+  footprintIsEstimated: z.boolean().default(true),
   estimatedOccupants: z.number().int().min(0).default(20),
   energyProfile: z.enum(['low', 'standard', 'high', 'industrial']).default('standard'),
   lat,
   lng,
+  footprint: polygonGeometrySchema.optional(),
 });
 
 export const updateBuildingSchema = z.object({
@@ -66,11 +92,13 @@ export const updateBuildingSchema = z.object({
   floors: z.number().int().min(1).max(200).optional(),
   heightMeters: z.number().positive().max(1000).optional(),
   heightIsEstimated: z.boolean().optional(),
+  footprintIsEstimated: z.boolean().optional(),
   estimatedOccupants: z.number().int().min(0).optional(),
   energyProfile: z.enum(['low', 'standard', 'high', 'industrial']).optional(),
   lat: lat.optional(),
   lng: lng.optional(),
-});
+  footprint: polygonGeometrySchema.nullable().optional(),
+}).superRefine(validateCoordinatePair);
 
 export const createFacilitySchema = z.object({
   cityId: z.string().uuid(),
@@ -81,7 +109,7 @@ export const createFacilitySchema = z.object({
   status: z.enum(['active', 'planned', 'inactive']).default('active'),
   lat,
   lng,
-});
+}).superRefine(validateCoordinatePair);
 
 export const updateFacilitySchema = z.object({
   name: z.string().trim().min(2).max(150).optional(),
@@ -91,7 +119,7 @@ export const updateFacilitySchema = z.object({
   status: z.enum(['active', 'planned', 'inactive']).optional(),
   lat: lat.optional(),
   lng: lng.optional(),
-});
+}).superRefine(validateCoordinatePair);
 
 export const createUtilitySchema = z.object({
   cityId: z.string().uuid(),
@@ -102,7 +130,7 @@ export const createUtilitySchema = z.object({
   status: z.enum(['active', 'maintenance', 'overloaded', 'planned']).default('active'),
   lat,
   lng,
-});
+}).superRefine(validateCoordinatePair);
 
 export const updateUtilitySchema = z.object({
   name: z.string().trim().min(2).max(150).optional(),
@@ -112,7 +140,7 @@ export const updateUtilitySchema = z.object({
   status: z.enum(['active', 'maintenance', 'overloaded', 'planned']).optional(),
   lat: lat.optional(),
   lng: lng.optional(),
-});
+}).superRefine(validateCoordinatePair);
 
 export const createTrafficSignalSchema = z.object({
   cityId: z.string().uuid(),

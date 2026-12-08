@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticateJWT, requirePermission } from '../middleware/authMiddleware';
 import { pool } from '../config/database';
+import { env } from '../config/env';
 import { simulationHttpClient } from '../services/simulationClient';
 import { validateBody } from '../middleware/validate';
 import { ApiError } from '../middleware/errorHandler';
@@ -24,11 +25,19 @@ router.use((req: any, res, next) => {
 
 async function ensureCityOwner(cityId: string, userId: string, role: string) {
   const result = await pool.query(
-    `SELECT id FROM cities WHERE id = $1 AND ($2 = 'admin' OR owner_id = $3 OR owner_id IS NULL)`,
+    `SELECT id, city_type FROM cities WHERE id = $1 AND ($2 = 'admin' OR owner_id = $3 OR owner_id IS NULL)`,
     [cityId, role, userId]
   );
   if (!result.rows[0]) {
     throw new ApiError(404, 'City not found or access denied');
+  }
+  return result.rows[0] as { id: string; city_type?: string };
+}
+
+async function ensureCityWritable(cityId: string, userId: string, role: string) {
+  const city = await ensureCityOwner(cityId, userId, role);
+  if (city.city_type === 'real_osm') {
+    throw new ApiError(403, 'Imported OpenStreetMap infrastructure is read-only');
   }
 }
 
@@ -44,11 +53,14 @@ async function ensureEntityOwner(table: string, id: string, userId: string, role
   const tableName = allowedTables[table];
   if (!tableName) throw new ApiError(500, 'Invalid infrastructure table');
   const result = await pool.query(
-    `SELECT e.id FROM ${tableName} e JOIN cities c ON c.id=e.city_id
+    `SELECT e.id, c.city_type FROM ${tableName} e JOIN cities c ON c.id=e.city_id
      WHERE e.id=$1 AND ($2='admin' OR c.owner_id=$3 OR c.owner_id IS NULL)`,
     [id, role, userId]
   );
   if (!result.rows[0]) throw new ApiError(404, 'Infrastructure asset not found or access denied');
+  if (result.rows[0].city_type === 'real_osm') {
+    throw new ApiError(403, 'Imported OpenStreetMap infrastructure is read-only');
+  }
 }
 
 async function ensureScenarioOwner(scenarioId: string, userId: string, role: string) {
@@ -78,7 +90,9 @@ router.get('/infrastructure/:cityId', requirePermission('cities:read'), async (r
       pool.query(`SELECT id, external_node_id, name, intersection_type, has_signal,
                          ST_Y(geom) AS lat, ST_X(geom) AS lng FROM intersections WHERE city_id=$1`, [req.params.cityId]),
       pool.query(`SELECT id, zone_id, name, category, floors, height_meters, height_is_estimated,
-                         estimated_occupants, energy_profile, ST_Y(centroid) AS lat, ST_X(centroid) AS lng
+                         footprint_is_estimated, estimated_occupants, energy_profile,
+                         ST_Y(centroid) AS lat, ST_X(centroid) AS lng,
+                         ST_AsGeoJSON(footprint)::json AS footprint
                   FROM buildings WHERE city_id=$1`, [req.params.cityId]),
       pool.query(`SELECT id, zone_id, name, facility_type, capacity, service_radius_meters, status,
                          nearest_intersection_id, ST_Y(geom) AS lat, ST_X(geom) AS lng
@@ -95,7 +109,7 @@ router.get('/infrastructure/:cityId', requirePermission('cities:read'), async (r
 
 router.post('/roads', requirePermission('cities:write'), validateBody(createRoadSchema), async (req: any, res, next) => {
   try {
-    await ensureCityOwner(req.body.cityId, req.user.id, req.user.role);
+    await ensureCityWritable(req.body.cityId, req.user.id, req.user.role);
     const b = req.body;
     const result = await pool.query(
       `INSERT INTO roads (city_id, name, road_class, lanes, speed_limit_kmh, capacity_vph, length_meters, is_one_way, status, geom)
@@ -115,9 +129,11 @@ router.patch('/roads/:id', requirePermission('cities:write'), validateBody(updat
     const result=await pool.query(
       `UPDATE roads SET name=COALESCE($2,name), road_class=COALESCE($3,road_class), lanes=COALESCE($4,lanes),
        speed_limit_kmh=COALESCE($5,speed_limit_kmh), capacity_vph=COALESCE($6,capacity_vph),
-       length_meters=COALESCE($7,length_meters), status=COALESCE($8,status)
+       length_meters=COALESCE($7,length_meters), status=COALESCE($8,status),
+       geom=CASE WHEN $9::boolean THEN ST_SetSRID(ST_GeomFromGeoJSON($10),4326) ELSE geom END
        WHERE id=$1 RETURNING *`,
-      [req.params.id,b.name,b.roadClass,b.lanes,b.speedLimit,b.capacity,b.length,b.status]
+      [req.params.id,b.name,b.roadClass,b.lanes,b.speedLimit,b.capacity,b.length,b.status,
+       b.coordinates !== undefined, b.coordinates ? JSON.stringify({ type: 'LineString', coordinates: b.coordinates }) : null]
     );
     if(!result.rows[0]) throw new ApiError(404, 'Road not found');
     res.json({success:true,data:{road:result.rows[0]}});
@@ -129,7 +145,7 @@ router.delete('/roads/:id', requirePermission('cities:write'), async(req:any,res
 });
 
 router.post('/intersections', requirePermission('cities:write'), validateBody(createIntersectionSchema), async(req:any,res,next)=>{
- try{await ensureCityOwner(req.body.cityId,req.user.id,req.user.role);const b=req.body;
+ try{await ensureCityWritable(req.body.cityId,req.user.id,req.user.role);const b=req.body;
  const r=await pool.query(`INSERT INTO intersections(city_id,external_node_id,name,intersection_type,has_signal,geom)
   VALUES($1,$2,$3,$4,$5,ST_SetSRID(ST_MakePoint($6,$7),4326)) RETURNING *`,
   [b.cityId,b.externalNodeId||null,b.name||null,b.intersectionType,b.hasSignal,b.lng,b.lat]);
@@ -150,11 +166,15 @@ router.delete('/intersections/:id', requirePermission('cities:write'), async(req
 });
 
 router.post('/buildings', requirePermission('cities:write'), validateBody(createBuildingSchema), async(req:any,res,next)=>{
- try{await ensureCityOwner(req.body.cityId,req.user.id,req.user.role);const b=req.body;
- const height=b.heightMeters||Number((b.floors*3.4).toFixed(1));
- const r=await pool.query(`INSERT INTO buildings(city_id,zone_id,name,category,floors,height_meters,height_is_estimated,estimated_occupants,energy_profile,centroid)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,ST_SetSRID(ST_MakePoint($10,$11),4326)) RETURNING *`,
-  [b.cityId,b.zoneId||null,b.name||null,b.category,b.floors,height,b.heightIsEstimated,b.estimatedOccupants,b.energyProfile,b.lng,b.lat]);
+ try{await ensureCityWritable(req.body.cityId,req.user.id,req.user.role);const b=req.body;
+ const height=b.heightMeters ?? (b.floors ? Number((b.floors*env.buildingFloorHeightMeters).toFixed(1)) : null);
+ const heightIsEstimated=b.heightMeters === undefined ? true : b.heightIsEstimated;
+ const r=await pool.query(`INSERT INTO buildings(city_id,zone_id,name,category,floors,height_meters,height_is_estimated,footprint_is_estimated,estimated_occupants,energy_profile,footprint,centroid)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
+   CASE WHEN $11::boolean THEN ST_SetSRID(ST_GeomFromGeoJSON($12),4326) ELSE NULL END,
+   ST_SetSRID(ST_MakePoint($13,$14),4326)) RETURNING *`,
+  [b.cityId,b.zoneId||null,b.name||null,b.category,b.floors??null,height,heightIsEstimated,b.footprintIsEstimated,
+   b.estimatedOccupants,b.energyProfile,b.footprint !== undefined, b.footprint ? JSON.stringify(b.footprint) : null,b.lng,b.lat]);
  res.status(201).json({success:true,data:{building:r.rows[0]}});}catch(err){next(err);}
 });
 
@@ -162,10 +182,20 @@ router.patch('/buildings/:id', requirePermission('cities:write'), validateBody(u
  try{await ensureEntityOwner('buildings',req.params.id,req.user.id,req.user.role);const b=req.body;
  const r=await pool.query(`UPDATE buildings SET zone_id=CASE WHEN $2::boolean THEN $3 ELSE zone_id END,
   name=CASE WHEN $4::boolean THEN $5 ELSE name END,category=COALESCE($6,category),floors=COALESCE($7,floors),
-  height_meters=COALESCE($8,height_meters),height_is_estimated=COALESCE($9,height_is_estimated),
-  estimated_occupants=COALESCE($10,estimated_occupants),energy_profile=COALESCE($11,energy_profile),
-  centroid=CASE WHEN $12::boolean THEN ST_SetSRID(ST_MakePoint($13,$14),4326) ELSE centroid END WHERE id=$1 RETURNING *`,
-  [req.params.id,b.zoneId!==undefined,b.zoneId||null,b.name!==undefined,b.name||null,b.category,b.floors,b.heightMeters,b.heightIsEstimated,b.estimatedOccupants,b.energyProfile,b.lat!==undefined||b.lng!==undefined,b.lng,b.lat]);
+  height_meters=CASE WHEN $8::boolean THEN $9
+    WHEN $10::boolean AND COALESCE(height_is_estimated,TRUE) THEN ROUND($11::numeric*$21::numeric,1)::double precision
+    ELSE height_meters END,
+  height_is_estimated=CASE WHEN $8::boolean THEN COALESCE($12,height_is_estimated)
+    WHEN $10::boolean AND COALESCE(height_is_estimated,TRUE) THEN TRUE ELSE height_is_estimated END,
+  estimated_occupants=COALESCE($13,estimated_occupants),energy_profile=COALESCE($14,energy_profile),
+  centroid=CASE WHEN $15::boolean THEN ST_SetSRID(ST_MakePoint($16,$17),4326) ELSE centroid END,
+  footprint=CASE WHEN $18::boolean THEN ST_SetSRID(ST_GeomFromGeoJSON($19),4326) ELSE footprint END,
+  footprint_is_estimated=CASE WHEN $18::boolean THEN COALESCE($20,TRUE) ELSE footprint_is_estimated END
+  WHERE id=$1 RETURNING *`,
+  [req.params.id,b.zoneId!==undefined,b.zoneId||null,b.name!==undefined,b.name||null,b.category,b.floors,
+   b.heightMeters!==undefined,b.heightMeters,b.floors!==undefined,b.floors,b.heightIsEstimated,
+   b.estimatedOccupants,b.energyProfile,b.lat!==undefined,b.lng,b.lat,b.footprint!==undefined,
+   b.footprint ? JSON.stringify(b.footprint) : null,b.footprintIsEstimated,env.buildingFloorHeightMeters]);
  if(!r.rows[0])throw new ApiError(404,'Building not found');res.json({success:true,data:{building:r.rows[0]}});}catch(err){next(err);}
 });
 
@@ -174,7 +204,7 @@ router.delete('/buildings/:id', requirePermission('cities:write'), async(req:any
 });
 
 router.post('/facilities', requirePermission('cities:write'), validateBody(createFacilitySchema), async (req:any,res,next)=>{
- try{await ensureCityOwner(req.body.cityId,req.user.id,req.user.role);const b=req.body;
+ try{await ensureCityWritable(req.body.cityId,req.user.id,req.user.role);const b=req.body;
   const r=await pool.query(`INSERT INTO facilities(city_id,name,facility_type,capacity,service_radius_meters,status,geom)
    VALUES($1,$2,$3,$4,$5,$6,ST_SetSRID(ST_MakePoint($7,$8),4326)) RETURNING *`,
    [b.cityId,b.name,b.facilityType,b.capacity||100,b.radius||2000,b.status||'active',b.lng,b.lat]);
@@ -193,7 +223,7 @@ router.delete('/facilities/:id', requirePermission('cities:write'), async(req:an
 });
 
 router.post('/utilities', requirePermission('cities:write'), validateBody(createUtilitySchema), async(req:any,res,next)=>{
- try{await ensureCityOwner(req.body.cityId,req.user.id,req.user.role);const b=req.body;
+ try{await ensureCityWritable(req.body.cityId,req.user.id,req.user.role);const b=req.body;
  const r=await pool.query(`INSERT INTO utility_assets(city_id,name,asset_type,capacity_value,capacity_unit,status,geom)
   VALUES($1,$2,$3,$4,$5,$6,ST_SetSRID(ST_MakePoint($7,$8),4326)) RETURNING *`,
   [b.cityId,b.name,b.assetType,b.capacityValue,b.capacityUnit,b.status,b.lng,b.lat]);
@@ -214,7 +244,7 @@ router.delete('/utilities/:id', requirePermission('cities:write'), async(req:any
 });
 
 router.post('/traffic-signals', requirePermission('cities:write'), validateBody(createTrafficSignalSchema), async(req:any,res,next)=>{
- try{await ensureCityOwner(req.body.cityId,req.user.id,req.user.role);
+ try{await ensureCityWritable(req.body.cityId,req.user.id,req.user.role);
  const intersection=await pool.query(`SELECT id FROM intersections WHERE id=$1 AND city_id=$2`,[req.body.intersectionId,req.body.cityId]);
  if(!intersection.rows[0])throw new ApiError(404,'Intersection not found in this city');
  const b=req.body;
