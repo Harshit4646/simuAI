@@ -1,6 +1,7 @@
 import math
 import random
 from typing import Any
+from app.config import settings
 
 
 def _offset_lng(lng: float, meters_x: float, lat: float) -> float:
@@ -168,10 +169,25 @@ def generate_virtual_city(config: dict[str, Any]) -> dict[str, Any]:
 
         cat = zone["zone_type"] if zone["zone_type"] in ("residential", "commercial", "industrial", "mixed") else "public"
         floors = rng.randint(2, 12) if cat in ("commercial", "mixed") else rng.randint(1, 6)
-        height_m = round(floors * 3.4, 1)
+        height_m = round(floors * settings.building_floor_height_meters, 1)
         occupants = floors * rng.randint(8, 25)
-        d_lng = 0.00018
-        d_lat = 0.00015
+        half_width_m = rng.uniform(8.0, 24.0)
+        half_depth_m = rng.uniform(10.0, 30.0)
+        angle = rng.uniform(0.0, math.tau)
+        footprint_ring = []
+        for x, y in (
+            (-half_width_m, -half_depth_m),
+            (half_width_m, -half_depth_m),
+            (half_width_m, half_depth_m),
+            (-half_width_m, half_depth_m),
+            (-half_width_m, -half_depth_m),
+        ):
+            rotated_x = x * math.cos(angle) - y * math.sin(angle)
+            rotated_y = x * math.sin(angle) + y * math.cos(angle)
+            footprint_ring.append([
+                round(_offset_lng(b_lng, rotated_x, b_lat), 6),
+                round(_offset_lat(b_lat, rotated_y), 6),
+            ])
 
         buildings.append({
             "zone_index": zone["index"],
@@ -180,17 +196,12 @@ def generate_virtual_city(config: dict[str, Any]) -> dict[str, Any]:
             "floors": floors,
             "height_meters": height_m,
             "height_is_estimated": True,
+            "footprint_is_estimated": True,
             "estimated_occupants": occupants,
             "energy_profile": "industrial" if cat == "industrial" else ("high" if cat == "commercial" else "standard"),
             "lng": round(b_lng, 6),
             "lat": round(b_lat, 6),
-            "footprint": [[
-                [round(b_lng - d_lng, 6), round(b_lat - d_lat, 6)],
-                [round(b_lng + d_lng, 6), round(b_lat - d_lat, 6)],
-                [round(b_lng + d_lng, 6), round(b_lat + d_lat, 6)],
-                [round(b_lng - d_lng, 6), round(b_lat + d_lat, 6)],
-                [round(b_lng - d_lng, 6), round(b_lat - d_lat, 6)],
-            ]],
+            "footprint": {"type": "Polygon", "coordinates": [footprint_ring]},
         })
 
     # 5. Facilities snapped near intersections

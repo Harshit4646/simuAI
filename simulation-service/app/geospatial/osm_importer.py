@@ -1,5 +1,6 @@
 from typing import Any
 import osmnx as ox
+from app.config import settings
 
 
 MAX_BBOX_SPAN_DEG = 0.05  # ~5.5 km max span to prevent unbounded Overpass queries
@@ -34,6 +35,18 @@ def _positive_number(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if number > 0 else None
+
+
+def _footprint_geometry(geometry: Any) -> dict[str, Any]:
+    def rings(polygon: Any) -> list[list[list[float]]]:
+        return [
+            [[float(coordinate[0]), float(coordinate[1])] for coordinate in ring.coords]
+            for ring in (polygon.exterior, *polygon.interiors)
+        ]
+
+    if geometry.geom_type == "Polygon":
+        return {"type": "Polygon", "coordinates": rings(geometry)}
+    return {"type": "MultiPolygon", "coordinates": [rings(polygon) for polygon in geometry.geoms]}
 
 
 def validate_bbox(north: float, south: float, east: float, west: float) -> None:
@@ -116,24 +129,19 @@ def import_osm_area(north: float, south: float, east: float, west: float) -> dic
 
         building_type = row.get("building")
         if _present(building_type) and len(buildings) < MAX_IMPORTED_BUILDINGS:
-            if geom.geom_type == "MultiPolygon":
-                polygon = max(geom.geoms, key=lambda part: part.area)
-            elif geom.geom_type == "Polygon":
-                polygon = geom
+            if geom.geom_type in ("MultiPolygon", "Polygon"):
+                footprint = _footprint_geometry(geom)
             elif geom.geom_type == "Point":
-                polygon = None
+                footprint = None
             else:
                 continue
-            centroid = polygon.centroid if polygon is not None else geom
+            centroid = geom.centroid
             tags = row.to_dict()
             levels = _positive_number(tags.get("building:levels"))
-            floors = max(1, int(levels)) if levels is not None else 2
+            floors = max(1, round(levels)) if levels is not None else None
             tagged_height = _positive_number(tags.get("height"))
-            height = tagged_height or round(floors * 3.4, 1)
-            footprint = (
-                [[list(coordinate[:2]) for coordinate in polygon.exterior.coords]]
-                if polygon is not None
-                else None
+            height = tagged_height if tagged_height is not None else (
+                round(floors * settings.building_floor_height_meters, 1) if floors is not None else None
             )
             buildings.append({
                 "name": str(tags.get("name"))[:150] if _present(tags.get("name")) else None,
@@ -141,6 +149,7 @@ def import_osm_area(north: float, south: float, east: float, west: float) -> dic
                 "floors": floors,
                 "height_meters": height,
                 "height_is_estimated": tagged_height is None,
+                "footprint_is_estimated": footprint is None,
                 "estimated_occupants": 20,
                 "energy_profile": "industrial" if _building_category(tags) == "industrial" else "standard",
                 "lng": round(float(centroid.x), 6),

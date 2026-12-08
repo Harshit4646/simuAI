@@ -67,6 +67,19 @@ SimuCity-AI/
    - Node.js Backend: `GET http://localhost:5000/api/health`
    - Frontend Control Center: `http://localhost:5173`
 
+### Optional Cesium Ion Configuration
+
+Set `VITE_CESIUM_ION_TOKEN` in `.env` to enable Cesium Ion imagery and terrain.
+Docker Compose forwards this value to the frontend production build with a build argument,
+so rebuild the frontend after changing it:
+
+```bash
+docker compose up --build
+```
+
+When no Ion token is configured, the 3D view uses `VITE_MAP_TILE_URL` (OpenStreetMap by
+default), falls back to Esri World Imagery if needed, and uses ellipsoid terrain.
+
 ## Role-Based Access Control (RBAC)
 
 - **Admin (`admin`)**: Full access (`users:manage`, `audit:read`, `cities:read`, `cities:write`, `scenarios:write`, `simulations:run`, `reports:export`)

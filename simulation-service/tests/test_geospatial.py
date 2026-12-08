@@ -1,7 +1,7 @@
 from unittest.mock import patch
 import geopandas as gpd
 import networkx as nx
-from shapely.geometry import Polygon
+from shapely.geometry import MultiPolygon, Polygon
 from fastapi.testclient import TestClient
 from app.main import app
 from app.geospatial.virtual_city import generate_virtual_city
@@ -18,6 +18,7 @@ def test_virtual_city_deterministic_and_connected():
     assert len(city_a["intersections"]) == 16
     assert len(city_a["roads"]) == 24
     assert len(city_a["buildings"]) == 20
+    assert len({str(building["footprint"]) for building in city_a["buildings"]}) > 1
 
     g = nx.Graph()
     for node in city_a["intersections"]:
@@ -84,6 +85,20 @@ def test_osm_import_persists_bounded_building_footprints():
                 ]),
             },
             {
+                "building": "industrial",
+                "building:levels": None,
+                "height": None,
+                "name": "Twin Warehouse",
+                "amenity": None,
+                "geometry": MultiPolygon([
+                    Polygon(
+                        [(77.213, 28.612), (77.214, 28.612), (77.214, 28.613), (77.213, 28.613)],
+                        holes=[[(77.2132, 28.6122), (77.2134, 28.6122), (77.2134, 28.6124), (77.2132, 28.6122)]],
+                    ),
+                    Polygon([(77.215, 28.612), (77.216, 28.612), (77.216, 28.613), (77.215, 28.613)]),
+                ]),
+            },
+            {
                 "building": None,
                 "amenity": "hospital",
                 "name": "City Hospital",
@@ -108,13 +123,21 @@ def test_osm_import_persists_bounded_building_footprints():
 
     assert response.status_code == 200
     data = response.json()
-    assert len(data["buildings"]) == 1
+    assert len(data["buildings"]) == 2
     building = data["buildings"][0]
     assert building["name"] == "Market Hall"
     assert building["category"] == "commercial"
     assert building["floors"] == 5
     assert building["height_meters"] == 18
     assert building["height_is_estimated"] is False
-    assert len(building["footprint"][0]) == 5
+    assert building["footprint"]["type"] == "Polygon"
+    assert building["footprint"]["coordinates"][0][0] == [77.208, 28.612]
+    multipolygon = data["buildings"][1]
+    assert multipolygon["footprint"]["type"] == "MultiPolygon"
+    assert len(multipolygon["footprint"]["coordinates"]) == 2
+    assert len(multipolygon["footprint"]["coordinates"][0]) == 2
+    assert multipolygon["floors"] is None
+    assert multipolygon["height_meters"] is None
+    assert multipolygon["height_is_estimated"] is True
     assert len(data["facilities"]) == 1
     assert data["facilities"][0]["facility_type"] == "hospital"

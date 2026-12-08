@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { PlatformPage } from '../pages/PlatformPage';
 
 vi.mock('../services/cityApi', () => ({
@@ -11,6 +12,12 @@ vi.mock('../services/cityApi', () => ({
       center_lng: 77.209,
     }],
   })),
+}));
+
+vi.mock('../context/AuthContext', () => ({
+  useAuth: () => ({
+    hasPermission: () => true,
+  }),
 }));
 
 vi.mock('../services/platformApi', () => ({
@@ -45,7 +52,11 @@ vi.mock('../services/platformApi', () => ({
 
 describe('Phase 4 infrastructure frontend', () => {
   it('renders all infrastructure categories and management actions', async () => {
-    render(<PlatformPage module="infrastructure" />);
+    render(
+      <MemoryRouter>
+        <PlatformPage module="infrastructure" />
+      </MemoryRouter>
+    );
     await waitFor(() => expect(screen.getByText('Infrastructure inventory')).toBeInTheDocument());
     expect(screen.getByText('Roads')).toBeInTheDocument();
     expect(screen.getByText('Intersections')).toBeInTheDocument();

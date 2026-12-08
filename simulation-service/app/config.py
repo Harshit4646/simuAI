@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,6 +10,7 @@ class Settings(BaseSettings):
     simulation_service_port: int = 8000
     database_url: str = "postgresql://postgres:postgres@localhost:5432/simucity_ai"
     simulation_timeout_ms: int = 30000
+    building_floor_height_meters: float = Field(default=3.4, gt=0)
     llm_provider: str = "none"
     llm_api_key: str = ""
     llm_model: str = ""

@@ -4,6 +4,11 @@ import dotenv from 'dotenv';
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 dotenv.config();
 
+const buildingFloorHeightMeters = Number(process.env.BUILDING_FLOOR_HEIGHT_METERS ?? 3.4);
+if (!Number.isFinite(buildingFloorHeightMeters) || buildingFloorHeightMeters <= 0) {
+  throw new Error('BUILDING_FLOOR_HEIGHT_METERS must be a positive number.');
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: Number(process.env.BACKEND_PORT || 5000),
@@ -18,6 +23,7 @@ export const env = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   simulationServiceUrl: process.env.SIMULATION_SERVICE_URL || 'http://localhost:8000',
   simulationTimeoutMs: Number(process.env.SIMULATION_TIMEOUT_MS || 30000),
+  buildingFloorHeightMeters,
   rateLimitWindowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000),
   rateLimitMax: Number(process.env.RATE_LIMIT_MAX || 300),
 };
