@@ -1,0 +1,76 @@
+# SimuCity AI — Intelligent Smart City Digital Twin & Multi-Agent Simulation Platform
+
+SimuCity AI is a full-stack Smart City Digital Twin, Urban Infrastructure Simulation, and Multi-Agent Decision-Support Platform. Users can create virtual cities or import bounded OpenStreetMap regions, visualize cities in 2D (Leaflet) and 3D (CesiumJS), manage urban infrastructure, build isolated what-if scenarios, execute traffic, energy/water, and facility accessibility simulations, and review explainable recommendations from specialized AI agents.
+
+## Monorepo Structure
+
+```text
+SimuCity-AI/
+├── frontend/             # React + TypeScript + Vite + Tailwind CSS + Leaflet + CesiumJS
+├── backend/              # Node.js + Express + TypeScript + Socket.IO + PostgreSQL/PostGIS
+├── simulation-service/   # Python FastAPI + NetworkX + OR-Tools + GeoPandas + OSMnx + Multi-Agent AI
+├── database/
+│   ├── migrations/       # Ordered SQL migrations
+│   ├── schema/           # Consolidated schema.sql
+│   └── seeds/            # Seed SQL scripts
+├── docs/                 # Architecture and API documentation
+├── scripts/              # Migration & helper scripts
+├── docker-compose.yml    # Local containerized stack (PostGIS + services)
+├── .env.example          # Environment variable template
+└── DEVELOPMENT_STATUS.md # Phase-by-phase progress & verification log
+```
+
+## Prerequisites
+
+- **Node.js** >= 20 (tested with v24.20.0) & **npm**
+- **Python** >= 3.11 (tested with Python 3.13.5)
+- **PostgreSQL** >= 15 with **PostGIS** extension enabled
+
+## Quick Start (Local Development)
+
+1. **Configure Environment**
+   ```bash
+   cp .env.example .env
+   # Update PGPASSWORD and JWT_SECRET in .env
+   ```
+
+2. **Initialize PostgreSQL + PostGIS Database**
+   ```bash
+   node scripts/migrate.mjs
+   ```
+
+3. **Start Python Simulation Service (Port 8000)**
+   ```bash
+   cd simulation-service
+   .venv\Scripts\uvicorn app.main:app --reload --port 8000
+   ```
+
+4. **Start Node.js Backend API (Port 5000)**
+   ```bash
+   cd backend
+   npm run dev
+   ```
+
+5. **Start React Frontend (Port 5173)**
+   ```bash
+   cd frontend
+   npm run dev
+   ```
+
+6. **Verify Health Endpoints**
+   - Python FastAPI: `GET http://localhost:8000/health`
+   - Node.js Backend: `GET http://localhost:5000/api/health`
+   - Frontend Control Center: `http://localhost:5173`
+
+## Role-Based Access Control (RBAC)
+
+- **Admin (`admin`)**: Full access (`users:manage`, `audit:read`, `cities:read`, `cities:write`, `scenarios:write`, `simulations:run`, `reports:export`)
+- **City Planner (`city_planner`)**: `cities:read`, `cities:write`, `scenarios:write`, `simulations:run`, `reports:export`
+- **Analyst (`analyst`)**: `cities:read`, `scenarios:write`, `simulations:run`, `reports:export`
+- **Viewer (`viewer`)**: `cities:read`
+
+## Running Automated Tests
+
+- **Backend**: `cd backend && npm test`
+- **Frontend**: `cd frontend && npm test`
+- **Python Simulation Service**: `cd simulation-service && .venv\Scripts\pytest`

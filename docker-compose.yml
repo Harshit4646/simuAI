@@ -1,0 +1,72 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: simucity-postgis
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-simucity_ai}
+      POSTGRES_USER: ${PGUSER:-postgres}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-simucity_dev_password}
+    ports:
+      - "${PGPORT:-5432}:5432"
+    volumes:
+      - postgis_data:/var/lib/postgresql/data
+      - ./database/schema:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-postgres} -d ${PGDATABASE:-simucity_ai}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  simulation-service:
+    build:
+      context: ./simulation-service
+    container_name: simucity-simulation
+    restart: unless-stopped
+    environment:
+      SIMULATION_SERVICE_PORT: 8000
+      DATABASE_URL: postgresql://${PGUSER:-postgres}:${PGPASSWORD:-simucity_dev_password}@postgres:5432/${PGDATABASE:-simucity_ai}
+      LLM_PROVIDER: ${LLM_PROVIDER:-none}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    build:
+      context: ./backend
+    container_name: simucity-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      BACKEND_PORT: 5000
+      DATABASE_URL: postgresql://${PGUSER:-postgres}:${PGPASSWORD:-simucity_dev_password}@postgres:5432/${PGDATABASE:-simucity_ai}
+      SIMULATION_SERVICE_URL: http://simulation-service:8000
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-32chars-minimum}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+    ports:
+      - "5000:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      simulation-service:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: simucity-frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_BASE_URL: http://localhost:5000/api
+      VITE_SOCKET_URL: http://localhost:5000
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  postgis_data:
