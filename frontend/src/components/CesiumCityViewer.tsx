@@ -743,12 +743,13 @@ export function CesiumCityViewer({
               holes.map((positions) => new Cesium.PolygonHierarchy(positions))
             ),
             height: 0,
+            heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
             extrudedHeight: height.meters,
+            extrudedHeightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
             material: Cesium.Color.fromCssColorString(BUILDING_COLORS[category] || BUILDING_COLORS.residential).withAlpha(0.78),
             outline: true,
             outlineColor: Cesium.Color.fromCssColorString('#e2e8f0'),
           },
-          show: layersVisible.buildings,
         });
         addRegisteredEntity(entity, asset);
       }
@@ -762,11 +763,11 @@ export function CesiumCityViewer({
           polyline: {
             positions: Cesium.Cartesian3.fromDegreesArray(path.flatMap(([lng, lat]) => [lng, lat])),
             width: Math.min(8, Math.max(2, (road.lanes || 2) * 1.2)),
+            clampToGround: true,
             material: Cesium.Color.fromCssColorString(
               road.status === 'closed' ? '#ef4444' : road.road_class === 'highway' || road.road_class === 'arterial' ? '#38bdf8' : '#94a3b8'
             ),
           },
-          show: layersVisible.roads,
         });
         addRegisteredEntity(entity, { kind: 'road', item: road });
       }
@@ -781,7 +782,12 @@ export function CesiumCityViewer({
         id: `intersection:${intersection.id}`,
         name: intersection.name || `Intersection (${intersection.intersection_type || 'standard'})`,
         position: Cesium.Cartesian3.fromDegrees(intersection.lng, intersection.lat),
-        billboard: { image: markerImage('intersection'), width: 28, height: 28 },
+        billboard: {
+          image: markerImage('intersection'),
+          width: 28,
+          height: 28,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        },
         label: {
           text: intersection.name || 'Intersection',
           font: '11px sans-serif',
@@ -790,17 +796,21 @@ export function CesiumCityViewer({
           backgroundColor: Cesium.Color.BLACK.withAlpha(0.65),
           pixelOffset: new Cesium.Cartesian2(0, -18),
           distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 5000),
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         },
-        show: layersVisible.intersections,
       });
       addRegisteredEntity(entity, asset);
       if (intersection.has_signal) {
         const signal = viewer.entities.add({
           id: `intersection-signal:${intersection.id}`,
           name: `Traffic signal at ${intersection.name || 'intersection'} (active)`,
-          position: Cesium.Cartesian3.fromDegrees(intersection.lng, intersection.lat, 7),
-          billboard: { image: markerImage('signal_active'), width: 22, height: 34 },
-          show: layersVisible.signals,
+          position: Cesium.Cartesian3.fromDegrees(intersection.lng, intersection.lat),
+          billboard: {
+            image: markerImage('signal_active'),
+            width: 22,
+            height: 34,
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          },
         });
         addRegisteredEntity(signal, asset);
       }
@@ -811,7 +821,12 @@ export function CesiumCityViewer({
         id: `facility:${facility.id}`,
         name: `${facility.name} (${facility.facility_type})`,
         position: Cesium.Cartesian3.fromDegrees(facility.lng, facility.lat),
-        billboard: { image: markerImage(facility.facility_type), width: 32, height: 32 },
+        billboard: {
+          image: markerImage(facility.facility_type),
+          width: 32,
+          height: 32,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        },
         label: {
           text: facility.name,
           font: '11px sans-serif',
@@ -820,8 +835,8 @@ export function CesiumCityViewer({
           backgroundColor: Cesium.Color.BLACK.withAlpha(0.65),
           pixelOffset: new Cesium.Cartesian2(0, -20),
           distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 5000),
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         },
-        show: layersVisible.facilities,
       });
       addRegisteredEntity(entity, { kind: 'facility', item: facility });
     }
@@ -831,7 +846,12 @@ export function CesiumCityViewer({
         id: `utility:${utility.id}`,
         name: `${utility.name} (${utility.asset_type})`,
         position: Cesium.Cartesian3.fromDegrees(utility.lng, utility.lat),
-        billboard: { image: markerImage(utility.asset_type), width: 32, height: 32 },
+        billboard: {
+          image: markerImage(utility.asset_type),
+          width: 32,
+          height: 32,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        },
         label: {
           text: utility.name,
           font: '11px sans-serif',
@@ -840,8 +860,8 @@ export function CesiumCityViewer({
           backgroundColor: Cesium.Color.BLACK.withAlpha(0.65),
           pixelOffset: new Cesium.Cartesian2(0, -20),
           distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 5000),
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         },
-        show: layersVisible.utilities,
       });
       addRegisteredEntity(entity, { kind: 'utility', item: utility });
     }
@@ -853,9 +873,13 @@ export function CesiumCityViewer({
       const entity = viewer.entities.add({
         id: `signal:${signal.id}`,
         name: `Traffic signal (${signal.status || 'active'})`,
-        position: Cesium.Cartesian3.fromDegrees(intersection.lng, intersection.lat, 8),
-        billboard: { image: markerImage(signalIcon), width: 22, height: 34 },
-        show: layersVisible.signals,
+        position: Cesium.Cartesian3.fromDegrees(intersection.lng, intersection.lat),
+        billboard: {
+          image: markerImage(signalIcon),
+          width: 22,
+          height: 34,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        },
       });
       addRegisteredEntity(entity, { kind: 'intersection', item: intersection });
     }
@@ -864,9 +888,13 @@ export function CesiumCityViewer({
       const signal = viewer.entities.add({
         id: `signal:${intersection.id}`,
         name: `Traffic signal at ${intersection.name || 'intersection'} (active)`,
-        position: Cesium.Cartesian3.fromDegrees(intersection.lng, intersection.lat, 8),
-        billboard: { image: markerImage('signal_active'), width: 22, height: 34 },
-        show: layersVisible.signals,
+        position: Cesium.Cartesian3.fromDegrees(intersection.lng, intersection.lat),
+        billboard: {
+          image: markerImage('signal_active'),
+          width: 22,
+          height: 34,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        },
       });
       addRegisteredEntity(signal, { kind: 'intersection', item: intersection });
     }
@@ -886,13 +914,34 @@ export function CesiumCityViewer({
       cameraInitializedCityRef.current = city.id;
     }
     viewer.scene.requestRender();
-  }, [city, infrastructure, viewer, layersVisible]);
+  }, [city?.id, infrastructure, viewer]);
+
+  useEffect(() => {
+    if (!viewer || viewer.isDestroyed()) return;
+    const layerByEntityPrefix: Record<string, keyof typeof layersVisible> = {
+      building: 'buildings',
+      road: 'roads',
+      intersection: 'intersections',
+      facility: 'facilities',
+      utility: 'utilities',
+    };
+    for (const entity of viewer.entities.values) {
+      const id = String(entity.id);
+      const layer = id.startsWith('intersection-signal:') || id.startsWith('signal:')
+        ? 'signals'
+        : layerByEntityPrefix[id.slice(0, id.indexOf(':'))];
+      if (layer) entity.show = layersVisible[layer];
+    }
+    viewer.scene.requestRender();
+  }, [viewer, layersVisible, infrastructure]);
 
   useEffect(() => {
     if (!viewer || viewer.isDestroyed()) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     const pickCoordinate = (screenPosition: Cesium.Cartesian2) => {
-      const cartesian = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
+      const ray = viewer.camera.getPickRay(screenPosition);
+      const cartesian = (ray && viewer.scene.globe.pick(ray, viewer.scene)) ||
+        viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
       if (!cartesian) return null;
       const cartographic = Cesium.Cartographic.fromCartesian(cartesian);
       const lat = Cesium.Math.toDegrees(cartographic.latitude);
@@ -941,10 +990,25 @@ export function CesiumCityViewer({
     if (!editorMode) return;
     const addPreview = (entity: Cesium.Entity) => previewEntitiesRef.current.push(entity);
     const points = [...placementPoints, ...(previewPoint ? [previewPoint] : [])];
+    const placementBuildingHeight = getBuildingHeight({
+      id: 'placement-preview',
+      name: null,
+      lat: 0,
+      lng: 0,
+      category: assetCategory,
+      floors: buildingFloors.trim() ? Number(buildingFloors) : null,
+      height_meters: buildingHeight.trim() ? Number(buildingHeight) : null,
+    });
     for (const point of placementPoints) {
       addPreview(viewer.entities.add({
         position: Cesium.Cartesian3.fromDegrees(point.lng, point.lat),
-        point: { pixelSize: 10, color: Cesium.Color.CYAN, outlineColor: Cesium.Color.WHITE, outlineWidth: 2 },
+        point: {
+          pixelSize: 10,
+          color: Cesium.Color.CYAN,
+          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 2,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        },
       }));
     }
 
@@ -966,7 +1030,10 @@ export function CesiumCityViewer({
                   ring.map(([lng, lat]) => Cesium.Cartesian3.fromDegrees(lng, lat))
                 ))
               ),
+              height: 0,
+              heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
               extrudedHeight: getBuildingHeight(selectedAsset.item).meters,
+              extrudedHeightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
               material: Cesium.Color.CYAN.withAlpha(0.35),
               outline: true,
               outlineColor: Cesium.Color.WHITE,
@@ -979,7 +1046,10 @@ export function CesiumCityViewer({
       addPreview(viewer.entities.add({
         polygon: {
           hierarchy: new Cesium.PolygonHierarchy(ring.map(([lng, lat]) => Cesium.Cartesian3.fromDegrees(lng, lat))),
-          extrudedHeight: 8,
+          height: 0,
+          heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
+          extrudedHeight: placementBuildingHeight.meters,
+          extrudedHeightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
           material: Cesium.Color.CYAN.withAlpha(0.35),
           outline: true,
           outlineColor: Cesium.Color.WHITE,
@@ -990,17 +1060,23 @@ export function CesiumCityViewer({
         polyline: {
           positions: Cesium.Cartesian3.fromDegreesArray(points.flatMap(({ lng, lat }) => [lng, lat])),
           width: 5,
+          clampToGround: true,
           material: Cesium.Color.CYAN,
         },
       }));
     } else if (previewPoint) {
       addPreview(viewer.entities.add({
         position: Cesium.Cartesian3.fromDegrees(previewPoint.lng, previewPoint.lat),
-        billboard: { image: markerImage(editorKind.split(':')[1] || 'intersection'), width: 36, height: 36 },
+        billboard: {
+          image: markerImage(editorKind.split(':')[1] || 'intersection'),
+          width: 36,
+          height: 36,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        },
       }));
     }
     viewer.scene.requestRender();
-  }, [viewer, editorMode, editorKind, placementPoints, previewPoint, selectedAsset]);
+  }, [viewer, editorMode, editorKind, placementPoints, previewPoint, selectedAsset, assetCategory, buildingFloors, buildingHeight]);
 
   const resetEditor = () => {
     setEditorMode(null);

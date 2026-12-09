@@ -1,0 +1,2 @@
+ALTER TABLE buildings
+    ADD COLUMN IF NOT EXISTS footprint_is_estimated BOOLEAN NOT NULL DEFAULT TRUE;

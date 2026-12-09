@@ -12,7 +12,12 @@ import type { City } from '../types/city';
 const mocks = vi.hoisted(() => ({
   viewers: [] as Array<{
     options: Record<string, unknown>;
-    entities: { items: Array<Record<string, unknown>>; removeAll: ReturnType<typeof vi.fn> };
+    entities: {
+      items: Array<Record<string, unknown>>;
+      values: Array<Record<string, unknown>>;
+      add: ReturnType<typeof vi.fn>;
+      removeAll: ReturnType<typeof vi.fn>;
+    };
     imageryLayers: {
       added: Array<unknown>;
       addImageryProvider: ReturnType<typeof vi.fn>;
@@ -20,12 +25,16 @@ const mocks = vi.hoisted(() => ({
     };
     scene: {
       canvas: Record<string, unknown>;
-      globe: { ellipsoid: Record<string, unknown> };
+      globe: { ellipsoid: Record<string, unknown>; pick: ReturnType<typeof vi.fn> };
       pick: ReturnType<typeof vi.fn>;
       requestRender: ReturnType<typeof vi.fn>;
       renderError: { addEventListener: ReturnType<typeof vi.fn> };
     };
-    camera: { flyTo: ReturnType<typeof vi.fn>; pickEllipsoid: ReturnType<typeof vi.fn> };
+    camera: {
+      flyTo: ReturnType<typeof vi.fn>;
+      getPickRay: ReturnType<typeof vi.fn>;
+      pickEllipsoid: ReturnType<typeof vi.fn>;
+    };
     renderErrorHandler?: (scene: unknown, error: unknown) => void;
     useDefaultRenderLoop: boolean;
     destroyed: boolean;
@@ -92,16 +101,26 @@ vi.mock('cesium', () => {
 
   class MockViewer {
     options: Record<string, unknown>;
-    entities: { items: Array<Record<string, unknown>>; add: ReturnType<typeof vi.fn>; removeAll: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> };
+    entities: {
+      items: Array<Record<string, unknown>>;
+      values: Array<Record<string, unknown>>;
+      add: ReturnType<typeof vi.fn>;
+      removeAll: ReturnType<typeof vi.fn>;
+      remove: ReturnType<typeof vi.fn>;
+    };
     imageryLayers: { added: unknown[]; addImageryProvider: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> };
     scene: {
       canvas: Record<string, unknown>;
-      globe: { ellipsoid: Record<string, unknown> };
+      globe: { ellipsoid: Record<string, unknown>; pick: ReturnType<typeof vi.fn> };
       pick: ReturnType<typeof vi.fn>;
       requestRender: ReturnType<typeof vi.fn>;
       renderError: { addEventListener: ReturnType<typeof vi.fn> };
     };
-    camera = { flyTo: vi.fn(), pickEllipsoid: vi.fn((position: unknown) => position) };
+    camera = {
+      flyTo: vi.fn(),
+      getPickRay: vi.fn((position: unknown) => position),
+      pickEllipsoid: vi.fn((position: unknown) => position),
+    };
     renderErrorHandler?: (scene: unknown, error: unknown) => void;
     useDefaultRenderLoop = true;
     destroyed = false;
@@ -117,7 +136,12 @@ vi.mock('cesium', () => {
       this.scene = {
         requestRender: vi.fn(),
         canvas: {},
-        globe: { ellipsoid: {} },
+        globe: {
+          ellipsoid: {},
+          pick: vi.fn((ray: unknown) =>
+            ray && typeof ray === 'object' && 'latitude' in ray && 'longitude' in ray ? ray : null
+          ),
+        },
         pick: vi.fn(() => mocks.picked),
         renderError: {
           addEventListener: vi.fn((handler: (scene: unknown, error: unknown) => void) => {
@@ -129,6 +153,7 @@ vi.mock('cesium', () => {
       const items: Array<Record<string, unknown>> = [];
       this.entities = {
         items,
+        values: items,
         add: vi.fn((entity: Record<string, unknown>) => {
           items.push(entity);
           return entity;
@@ -191,6 +216,10 @@ vi.mock('cesium', () => {
     Cartesian3: MockCartesian3,
     Cartographic: { fromCartesian: (value: { latitude: number; longitude: number }) => value },
     Math: { toDegrees: (value: number) => value },
+    HeightReference: {
+      CLAMP_TO_GROUND: 'clamp-to-ground',
+      RELATIVE_TO_GROUND: 'relative-to-ground',
+    },
     PolygonHierarchy: class {
       positions: unknown[];
       holes: unknown[];
@@ -404,13 +433,89 @@ describe('Cesium city viewer', () => {
     const entities = mocks.viewers[0].entities.items;
     const short = entities.find((entity) => entity.id === 'building:short:0');
     const tall = entities.find((entity) => entity.id === 'building:tall:0');
-    expect(short?.polygon).toMatchObject({ extrudedHeight: 8 });
-    expect(tall?.polygon).toMatchObject({ extrudedHeight: 35 });
+    expect(short?.polygon).toMatchObject({
+      height: 0,
+      heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
+      extrudedHeight: 8,
+      extrudedHeightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
+    });
+    expect(tall?.polygon).toMatchObject({
+      height: 0,
+      heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
+      extrudedHeight: 35,
+      extrudedHeightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
+    });
     expect((short?.polygon as { hierarchy: { positions: unknown[] } }).hierarchy.positions).toHaveLength(5);
     expect((tall?.polygon as { hierarchy: { positions: unknown[] } }).hierarchy.positions).toHaveLength(5);
     const hospital = entities.find((entity) => entity.id === 'facility:hospital');
     const substation = entities.find((entity) => entity.id === 'utility:substation');
     expect((hospital?.billboard as { image: string }).image).not.toBe((substation?.billboard as { image: string }).image);
+    expect(hospital?.billboard).toMatchObject({
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+    });
+    expect(substation?.billboard).toMatchObject({
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+    });
+  });
+
+  it('uses longitude-latitude GeoJSON coordinates and clamps roads to terrain', async () => {
+    const data = infrastructure('a');
+    data.buildings![0].footprint = {
+      type: 'Polygon',
+      coordinates: [[[77.2, 28.61], [77.201, 28.61], [77.201, 28.611], [77.2, 28.611], [77.2, 28.61]]],
+    };
+    render(<CesiumCityViewer city={city('virtual-a')} infrastructure={data} />);
+    await screen.findByText(/VITE_CESIUM_ION_TOKEN is not configured/);
+
+    const entities = mocks.viewers[0].entities.items;
+    const building = entities.find((entity) => entity.id === 'building:a:0');
+    const road = entities.find((entity) => entity.id === 'road:road-a:0');
+    expect((building?.polygon as { hierarchy: { positions: Array<{ coordinates: number[] }> } })
+      .hierarchy.positions[0].coordinates).toEqual([77.2, 28.61]);
+    expect(road?.polyline).toMatchObject({
+      positions: { coordinates: [77.2, 28.61, 77.21, 28.62] },
+      clampToGround: true,
+    });
+  });
+
+  it('changes layer visibility without rebuilding geographically anchored entities', async () => {
+    render(<CesiumCityViewer city={city('virtual-a')} infrastructure={infrastructure('a')} />);
+    await screen.findByText(/VITE_CESIUM_ION_TOKEN is not configured/);
+    const viewer = mocks.viewers[0];
+    const road = viewer.entities.items.find((entity) => entity.id === 'road:road-a:0');
+    expect(road).toBeDefined();
+    const addCalls = viewer.entities.add.mock.calls.length;
+    const removeCalls = viewer.entities.removeAll.mock.calls.length;
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Roads' }));
+
+    expect(viewer.entities.items.find((entity) => entity.id === 'road:road-a:0')).toBe(road);
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Roads' })).not.toBeChecked());
+    await waitFor(() => expect(road?.show).toBe(false));
+    expect(viewer.entities.add).toHaveBeenCalledTimes(addCalls);
+    expect(viewer.entities.removeAll).toHaveBeenCalledTimes(removeCalls);
+  });
+
+  it('uses rendered terrain for placement coordinates when available', async () => {
+    const onCreate = vi.fn(async (_payload: CreateInfrastructurePayload) => {});
+    render(<CesiumCityViewer city={city('virtual-a')} infrastructure={null} canEdit onCreate={onCreate} />);
+    await screen.findByText(/VITE_CESIUM_ION_TOKEN is not configured/);
+    fireEvent.click(screen.getByRole('button', { name: 'Add object' }));
+    const handler = mocks.screenHandlers.at(-1)!;
+    act(() => handler.actions.get(1)?.({ position: { latitude: 28.61, longitude: 77.2 } }));
+    act(() => handler.actions.get(1)?.({ position: { latitude: 28.611, longitude: 77.2 } }));
+    act(() => handler.actions.get(1)?.({ position: { latitude: 28.611, longitude: 77.201 } }));
+    const previewBuilding = mocks.viewers[0].entities.items.find((entity) => entity.polygon);
+    expect(previewBuilding?.polygon).toMatchObject({
+      height: 0,
+      heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
+      extrudedHeight: 13.6,
+      extrudedHeightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save placement' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+    expect(mocks.viewers[0].camera.getPickRay).toHaveBeenCalled();
+    expect(mocks.viewers[0].scene.globe.pick).toHaveBeenCalled();
   });
 
   it('estimates missing building heights from floors and then category', async () => {
