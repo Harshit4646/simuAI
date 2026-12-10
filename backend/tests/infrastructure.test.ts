@@ -47,9 +47,9 @@ vi.mock('../src/config/database', () => ({
     connect: vi.fn(),
     query: vi.fn(async (sql: string) => {
       if (sql.includes('FROM cities')) return { rows: [{ id: '33333333-3333-4333-8333-333333333333' }] };
-      if (sql.includes('INSERT INTO roads')) {
-        return { rows: [{ id: '44444444-4444-4444-8444-444444444444', name: 'Main Road', status: 'open' }], rowCount: 1 };
-      }
+      if (sql.includes('FROM facilities e JOIN cities')) return { rows: [{ id: 'facility-1', city_type: 'virtual' }], rowCount: 1 };
+      if (sql.includes('FROM roads e JOIN cities')) return { rows: [{ id: 'road-1', city_type: 'virtual' }], rowCount: 1 };
+      if (sql.includes('UPDATE facilities SET')) return { rows: [{ id: 'facility-1' }], rowCount: 1 };
       if (sql.includes('INSERT INTO intersections')) {
         return { rows: [{ id: '55555555-5555-4555-8555-555555555555', name: 'Central Junction' }], rowCount: 1 };
       }
@@ -64,6 +64,39 @@ vi.mock('../src/services/simulationClient', () => ({
   simulationHttpClient: { post: vi.fn(async () => ({ data: {} })) },
   checkSimulationServiceHealth: vi.fn(async () => ({ reachable: true, status: 'ok' })),
 }));
+
+function mockRoadTransaction() {
+  let endpoint = 0;
+  const query = vi.fn(async (sql: string, values: unknown[] = []) => {
+    if (sql.includes('SELECT id, ST_X(geom)')) return { rows: [] };
+    if (sql.includes('INSERT INTO intersections')) {
+      endpoint += 1;
+      return { rows: [{ id: `intersection-${endpoint}`, lng: values[1], lat: values[2] }], rowCount: 1 };
+    }
+    if (sql.includes('ST_Length(ST_SetSRID')) return { rows: [{ length_meters: 125.5 }] };
+    if (sql.includes('INSERT INTO roads')) {
+      return {
+        rows: [{
+          id: 'road-new',
+          from_intersection_id: values[1],
+          to_intersection_id: values[2],
+          road_class: values[4],
+          lanes: values[5],
+          is_one_way: values[9],
+          road_width_meters: values[10],
+          geom: values[15],
+        }],
+        rowCount: 1,
+      };
+    }
+    if (sql.includes('SELECT city_id FROM roads')) return { rows: [{ city_id: '33333333-3333-4333-8333-333333333333' }] };
+    if (sql.includes('UPDATE roads SET')) return { rows: [{ id: 'road-1', ...Object.fromEntries(values.map((value, index) => [String(index), value])) }], rowCount: 1 };
+    return { rows: [], rowCount: 1 };
+  });
+  const client = { query, release: vi.fn() };
+  vi.mocked(pool.connect).mockResolvedValue(client as never);
+  return { client, query };
+}
 
 describe('Phase 4 infrastructure APIs', () => {
   const app = createApp();
@@ -97,6 +130,7 @@ describe('Phase 4 infrastructure APIs', () => {
   });
 
   it('allows city planner to create a validated road', async () => {
+    const transaction = mockRoadTransaction();
     const res = await request(app)
       .post('/api/roads')
       .set('Authorization', `Bearer ${plannerToken}`)
@@ -108,12 +142,42 @@ describe('Phase 4 infrastructure APIs', () => {
         speedLimit: 60,
         capacity: 1800,
         length: 500,
-        oneWay: false,
+        oneWay: true,
+        roadWidthMeters: 12,
+        sidewalks: true,
+        hasMedian: true,
+        surfaceType: 'concrete',
         status: 'open',
         coordinates: [[77.1, 28.6], [77.2, 28.6]],
       });
     expect(res.status).toBe(201);
-    expect(res.body.data.road.name).toBe('Main Road');
+    expect(res.body.data.road).toMatchObject({
+      from_intersection_id: 'intersection-1',
+      to_intersection_id: 'intersection-2',
+      road_class: 'arterial',
+      lanes: 3,
+      is_one_way: true,
+      road_width_meters: 12,
+    });
+    expect(transaction.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO roads'),
+      expect.arrayContaining([true, 12, true, 'concrete'])
+    );
+    expect(transaction.client.release).toHaveBeenCalledOnce();
+  });
+
+  it('updates one-way, width, sidewalk, median and surface values on an existing road', async () => {
+    const transaction = mockRoadTransaction();
+    const res = await request(app)
+      .patch('/api/roads/road-1')
+      .set('Authorization', `Bearer ${plannerToken}`)
+      .send({ oneWay: true, roadWidthMeters: 9, sidewalks: false, hasMedian: true, surfaceType: 'pavers' });
+
+    expect(res.status).toBe(200);
+    expect(transaction.query).toHaveBeenCalledWith(
+      expect.stringContaining('is_one_way=COALESCE($8,is_one_way)'),
+      expect.arrayContaining([true, 9, false, true, 'pavers'])
+    );
   });
 
   it('persists user-drawn building footprints and longitude/latitude in the documented order', async () => {
@@ -155,9 +219,13 @@ describe('Phase 4 infrastructure APIs', () => {
     ]));
   });
 
-  it('rejects writes to imported OSM cities before issuing an infrastructure insert', async () => {
+  it('allows authorized writes to imported OSM cities', async () => {
     vi.mocked(pool.query).mockResolvedValueOnce({
       rows: [{ id: '33333333-3333-4333-8333-333333333333', city_type: 'real_osm' }],
+      rowCount: 1,
+    } as never);
+    vi.mocked(pool.query).mockResolvedValueOnce({
+      rows: [{ id: '44444444-4444-4444-8444-444444444444' }],
       rowCount: 1,
     } as never);
     const res = await request(app)
@@ -174,8 +242,58 @@ describe('Phase 4 infrastructure APIs', () => {
         },
       });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.message).toMatch(/read-only/i);
-    expect(pool.query).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO buildings'), expect.anything());
+    expect(res.status).toBe(201);
+    expect(pool.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO buildings'), expect.anything());
+  });
+
+  it('validates and persists local 3D transforms for point-based assets', async () => {
+    const res = await request(app)
+      .patch('/api/facilities/facility-1')
+      .set('Authorization', `Bearer ${plannerToken}`)
+      .send({ rotationDegrees: 42, scaleX: 1.2, scaleY: 0.8, scaleZ: 1.5 });
+
+    expect(res.status).toBe(200);
+    expect(pool.query).toHaveBeenCalledWith(
+      expect.stringContaining('rotation_degrees=COALESCE($10,rotation_degrees)'),
+      expect.arrayContaining([42, 1.2, 0.8, 1.5])
+    );
+
+    const invalid = await request(app)
+      .patch('/api/facilities/facility-1')
+      .set('Authorization', `Bearer ${plannerToken}`)
+      .send({ scaleX: 25 });
+    expect(invalid.status).toBe(400);
+  });
+
+  it('creates configurable college facilities with saved model scale', async () => {
+    const query = vi.mocked(pool.query);
+    query.mockResolvedValueOnce({
+      rows: [{ id: '33333333-3333-4333-8333-333333333333', city_type: 'virtual' }],
+      rowCount: 1,
+    } as never);
+    query.mockResolvedValueOnce({ rows: [{ id: 'facility-college' }], rowCount: 1 } as never);
+
+    const res = await request(app)
+      .post('/api/facilities')
+      .set('Authorization', `Bearer ${plannerToken}`)
+      .send({
+        cityId: '33333333-3333-4333-8333-333333333333',
+        name: 'Technical College',
+        facilityType: 'college',
+        capacity: 900,
+        radius: 4000,
+        status: 'active',
+        scaleX: 1.4,
+        scaleY: 1.2,
+        scaleZ: 1.4,
+        lat: 28.6,
+        lng: 77.1,
+      });
+
+    expect(res.status).toBe(201);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('rotation_degrees,scale_x,scale_y,scale_z,geom'),
+      expect.arrayContaining([1.4, 1.2, 1.4, 77.1, 28.6])
+    );
   });
 });

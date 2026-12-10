@@ -27,7 +27,7 @@ const MODULE_LINKS = [
   { label: 'Dashboard', path: '/', icon: LayoutDashboard, desc: 'Control center overview' },
   { label: 'Cities', path: '/cities', icon: Building2, desc: 'Virtual & OSM cities' },
   { label: '2D City Map', path: '/map-2d', icon: Map, desc: 'Leaflet spatial view' },
-  { label: '3D Digital Twin', path: '/twin-3d', icon: Box, desc: 'CesiumJS 3D city' },
+  { label: '3D Digital Twin', path: '/twin-3d', icon: Box, desc: 'Local procedural 3D city editor' },
   { label: 'Infrastructure', path: '/infrastructure', icon: Network, desc: 'Roads & utilities' },
   { label: 'Traffic Simulation', path: '/traffic', icon: Car, desc: 'NetworkX traffic flow' },
   { label: 'Energy & Utilities', path: '/energy', icon: Zap, desc: 'Electricity & water' },

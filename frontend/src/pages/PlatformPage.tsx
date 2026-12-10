@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Cpu, Download, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { GeoJSON, MapContainer, TileLayer } from 'react-leaflet';
@@ -6,11 +6,7 @@ import 'leaflet/dist/leaflet.css';
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid } from 'recharts';
 import { Link } from 'react-router-dom';
 import { listCitiesApi } from '../services/cityApi';
-import {
-  CesiumCityViewer,
-  type CreateInfrastructurePayload,
-  type UpdateInfrastructurePayload,
-} from '../components/CesiumCityViewer';
+import type { CreateInfrastructurePayload, UpdateInfrastructurePayload } from '../components/CityBuilder3D';
 import { useAuth } from '../context/AuthContext';
 import {
   addScenarioChange,
@@ -34,15 +30,18 @@ import {
   listTrafficSimulations,
   runSimulation,
   startTrafficSimulation,
+  updateRecommendationApproval,
   updateBuilding,
   updateFacility,
   updateIntersection,
   updateRoad,
   updateUtility,
+  updateTrafficSignal,
 } from '../services/platformApi';
 import type { City } from '../types/city';
 
 type Module = '3d' | 'infrastructure' | 'traffic' | 'energy' | 'accessibility' | 'scenarios' | 'ai' | 'reports';
+const CityBuilder3D = lazy(() => import('../components/CityBuilder3D').then(({ CityBuilder3D: component }) => ({ default: component })));
 
 const titles: Record<Module, string> = {
   '3d': '3D Digital Twin',
@@ -69,6 +68,7 @@ export function PlatformPage({ module }: { module: Module }) {
   const [trafficDemand, setTrafficDemand] = useState(240);
   const [demandMultiplier, setDemandMultiplier] = useState(1);
   const [trafficRun, setTrafficRun] = useState<any>(null);
+  const [selectedScenarioId, setSelectedScenarioId] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -112,6 +112,10 @@ export function PlatformPage({ module }: { module: Module }) {
         if (!active) return;
         setData(result);
         setLoadedDataCityId(cityId);
+        if (module === 'scenarios' && Array.isArray(result?.scenarios)) {
+          const first = result.scenarios.find((scenario: any) => !scenario.is_baseline) || result.scenarios[0];
+          setSelectedScenarioId(first?.id || '');
+        }
       })
       .catch((err) => {
         if (active) setError(err?.response?.data?.error?.message || err.message);
@@ -131,6 +135,7 @@ export function PlatformPage({ module }: { module: Module }) {
     try {
       const result = await runSimulation({
         cityId,
+        scenarioId: selectedScenarioId || undefined,
         type: 'full_suite',
         parameters: { steps: 30, vehicleCount: 240, hourOfDay: 18, thresholdMinutes: 15 },
       });
@@ -207,7 +212,18 @@ export function PlatformPage({ module }: { module: Module }) {
     else if (payload.kind === 'road') await updateRoad(payload.id, payload.changes);
     else if (payload.kind === 'intersection') await updateIntersection(payload.id, payload.changes);
     else if (payload.kind === 'facility') await updateFacility(payload.id, payload.changes);
+    else if (payload.kind === 'trafficSignal') await updateTrafficSignal(payload.id, payload.changes);
     else await updateUtility(payload.id, payload.changes);
+    await refreshInfrastructure();
+  };
+
+  const deleteFromDigitalTwin = async (kind: 'building' | 'road' | 'intersection' | 'facility' | 'utility' | 'trafficSignal', id: string) => {
+    if (kind === 'building') await deleteBuilding(id);
+    else if (kind === 'road') await deleteRoad(id);
+    else if (kind === 'intersection') await deleteIntersection(id);
+    else if (kind === 'facility') await deleteFacility(id);
+    else if (kind === 'trafficSignal') await deleteTrafficSignal(id);
+    else await deleteUtility(id);
     await refreshInfrastructure();
   };
 
@@ -321,8 +337,57 @@ export function PlatformPage({ module }: { module: Module }) {
       )}
 
       {(module === 'energy' || module === 'accessibility') && (
-        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
-          <p className="text-sm text-slate-400">This module is outside Phase 5. Phase 5 traffic results are available in the Traffic Simulation module.</p>
+        <div className="space-y-4">
+          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+            <div>
+              <h2 className="font-semibold text-slate-100">{module === 'energy' ? 'Energy & Water Demand' : 'Facility Accessibility'}</h2>
+              <p className="mt-1 text-sm text-slate-400">Runs use persisted buildings, utility assets, facilities, zones, and road intersections.</p>
+            </div>
+            <button onClick={run} disabled={!cityId || loading} className="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50">
+              {loading ? 'Running...' : 'Run analysis'}
+            </button>
+          </div>
+          {module === 'energy' && data?.result?.results?.energy && (
+            <div className="grid gap-4 md:grid-cols-2">
+              {(['electricity', 'water'] as const).map((domain) => {
+                const value = data.result.results.energy[domain];
+                return (
+                  <div key={domain} className="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+                    <h3 className="font-semibold capitalize text-slate-100">{domain}</h3>
+                    <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
+                      <Metric label="Demand" value={domain === 'electricity' ? `${value.total_demand_kwh ?? 0} kWh` : `${value.total_liters ?? value.total_demand_liters ?? 0} L/day`} />
+                      <Metric label="Capacity" value={domain === 'electricity' ? `${value.capacity_kwh ?? 0} kWh` : `${value.capacity_liters ?? 0} L/day`} />
+                    </div>
+                    <p className={`mt-3 text-xs ${value.overloaded ? 'text-red-400' : 'text-emerald-400'}`}>{value.overloaded ? 'Capacity overload detected' : 'Within modeled capacity'}</p>
+                  </div>
+                );
+              })}
+              <div className="md:col-span-2 rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+                <h3 className="font-semibold text-slate-100">Area demand</h3>
+                <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {Object.entries(data.result.results.energy.zones || {}).map(([zoneId, zone]: [string, any]) => (
+                    <div key={zoneId} className="rounded-lg border border-slate-800 px-3 py-2 text-xs text-slate-400">
+                      <p className="font-medium text-slate-200">{zoneId.slice(0, 8)}</p>
+                      <p>{zone.electricity_kwh} kWh · {zone.water_liters} L/day</p>
+                    </div>
+                  ))}
+                  {Object.keys(data.result.results.energy.zones || {}).length === 0 && <p className="text-sm text-slate-500">No zone demand was available.</p>}
+                </div>
+              </div>
+            </div>
+          )}
+          {module === 'accessibility' && data?.result?.results?.accessibility && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {Object.entries(data.result.results.accessibility.summary?.facility_coverage || {}).map(([type, value]: [string, any]) => (
+                  <Metric key={type} label={type.replace('_', ' ')} value={`${value.coverage_pct ?? 0}%`} />
+                ))}
+                <Metric label="Underserved areas" value={data.result.results.accessibility.summary?.underserved_area_count ?? 0} />
+              </div>
+              <p className="mt-4 text-xs text-slate-500">NetworkX road-network travel-time threshold: {data.result.results.accessibility.summary?.threshold_minutes ?? 15} minutes.</p>
+            </div>
+          )}
+          {!data?.result && <p className="text-sm text-slate-500">No analysis results are available yet.</p>}
         </div>
       )}
 
@@ -352,11 +417,46 @@ export function PlatformPage({ module }: { module: Module }) {
       )}
 
       {module === 'scenarios' && (
-        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
-          <button onClick={createScenario} disabled={!cityId} className="flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950"><Plus className="h-4 w-4" /> Create scenario</button>
-          <div className="mt-4 space-y-2">{data?.scenarios?.map((scenario: any) => (
-            <div key={scenario.id} className="rounded-lg border border-slate-800 px-4 py-3"><p className="font-medium text-slate-200">{scenario.name}</p><p className="text-xs text-slate-500">{scenario.status}{scenario.is_baseline ? ' · baseline' : ''}</p></div>
-          ))}</div>
+        <div className="grid gap-4 lg:grid-cols-[0.8fr_1.2fr]">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+            <button onClick={createScenario} disabled={!cityId} className="flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950"><Plus className="h-4 w-4" /> Create scenario</button>
+            <div className="mt-4 space-y-2">{data?.scenarios?.map((scenario: any) => (
+              <button
+                key={scenario.id}
+                onClick={() => setSelectedScenarioId(scenario.id)}
+                className={`w-full rounded-lg border px-4 py-3 text-left ${selectedScenarioId === scenario.id ? 'border-cyan-500 bg-cyan-500/10' : 'border-slate-800'}`}
+              >
+                <p className="font-medium text-slate-200">{scenario.name}</p>
+                <p className="text-xs text-slate-500">{scenario.status}{scenario.is_baseline ? ' · baseline' : ''}</p>
+              </button>
+            ))}</div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+            <h2 className="font-semibold text-slate-100">Execute & compare</h2>
+            <p className="mt-1 text-sm text-slate-400">Scenario changes are applied only to the simulation snapshot; persisted baseline city data is preserved.</p>
+            <button
+              onClick={run}
+              disabled={!cityId || !selectedScenarioId || loading}
+              className="mt-4 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50"
+            >
+              Run selected scenario
+            </button>
+            {data?.result?.run && (
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                {Object.entries(data.result.results || {}).map(([domain, value]: [string, any]) => (
+                  <div key={domain} className="rounded-lg border border-slate-800 px-3 py-3">
+                    <p className="text-xs uppercase text-slate-500">{domain}</p>
+                    <p className="mt-1 text-sm text-slate-200">
+                      {domain === 'traffic' ? `${Math.round((value.summary?.congestion_ratio || 0) * 100)}% congestion` :
+                        domain === 'energy' ? `${value.electricity?.overloaded ? 'Electric overload' : 'Electric capacity OK'} · ${value.water?.overloaded ? 'Water overload' : 'Water capacity OK'}` :
+                        domain === 'accessibility' ? `${value.summary?.underserved_area_count || 0} underserved areas` :
+                        `${value.summary?.road_count || 0} roads`}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -375,7 +475,29 @@ export function PlatformPage({ module }: { module: Module }) {
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5">
             <h2 className="mb-3 font-semibold text-slate-100">Recommendations</h2>
             {data?.recommendations?.map((item: any) => (
-              <div key={item.id} className="mb-2 rounded-lg border border-slate-800 p-3"><p className="text-sm font-medium text-slate-200">{item.title}</p><p className="mt-1 text-xs text-slate-500">{item.rationale}</p><p className="mt-2 text-xs text-cyan-400">Rank {item.priority_rank} · {item.approval_status}</p></div>
+              <div key={item.id} className="mb-2 rounded-lg border border-slate-800 p-3">
+                <p className="text-sm font-medium text-slate-200">{item.title}</p>
+                <p className="mt-1 text-xs text-slate-500">{item.rationale}</p>
+                <p className="mt-2 text-xs text-cyan-400">Rank {item.priority_rank} · {item.approval_status}</p>
+                {item.approval_status === 'pending' && (
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      onClick={async () => {
+                        await updateRecommendationApproval(item.id, 'approved');
+                        setData({ ...data, recommendations: await listRecommendations(cityId) });
+                      }}
+                      className="rounded border border-emerald-700 px-2 py-1 text-xs text-emerald-300"
+                    >Approve</button>
+                    <button
+                      onClick={async () => {
+                        await updateRecommendationApproval(item.id, 'rejected');
+                        setData({ ...data, recommendations: await listRecommendations(cityId) });
+                      }}
+                      className="rounded border border-red-700 px-2 py-1 text-xs text-red-300"
+                    >Reject</button>
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         </div>
@@ -390,13 +512,16 @@ export function PlatformPage({ module }: { module: Module }) {
 
       {module === '3d' && (
         <div className="relative">
-          <CesiumCityViewer
-            city={cities.find((city) => city.id === cityId) || null}
-            infrastructure={loadedDataCityId === cityId ? data : null}
-            canEdit={canWrite && cities.find((city) => city.id === cityId)?.city_type === 'virtual'}
-            onCreate={createFromDigitalTwin}
-            onUpdate={updateFromDigitalTwin}
-          />
+          <Suspense fallback={<div role="status" className="grid h-[min(82vh,900px)] min-h-[560px] place-items-center rounded-xl border border-slate-800 bg-slate-950 text-slate-300">Loading local 3D city editor…</div>}>
+            <CityBuilder3D
+              city={cities.find((city) => city.id === cityId) || null}
+              infrastructure={loadedDataCityId === cityId ? data : null}
+              canEdit={canWrite && Boolean(cities.find((city) => city.id === cityId))}
+              onCreate={createFromDigitalTwin}
+              onUpdate={updateFromDigitalTwin}
+              onDelete={deleteFromDigitalTwin}
+            />
+          </Suspense>
           {loading && (
             <div role="status" className="absolute left-3 top-3 z-10 rounded-md bg-slate-950/90 px-3 py-2 text-sm text-slate-200">
               Loading persisted city infrastructure…

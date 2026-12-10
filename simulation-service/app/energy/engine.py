@@ -41,9 +41,15 @@ def run_utility_simulation(payload: dict) -> dict:
         building_details.append({"building_id": str(building["id"]), "electricity_kwh": round(electric, 2),
                                  "water_liters": round(water, 2)})
 
-    electricity_assets = [a for a in payload.get("utility_assets", []) if a["asset_type"] == "electricity_substation"]
+    electricity_assets = [
+        asset for asset in payload.get("utility_assets", [])
+        if asset["asset_type"] in ("electricity_substation", "power_station", "solar_plant")
+    ]
     water_assets = [a for a in payload.get("utility_assets", []) if a["asset_type"] in ("water_treatment", "water_reservoir", "pump_station")]
-    electricity_capacity = sum(float(a["capacity_value"]) for a in electricity_assets) if electricity_assets else max(electricity_demand * 1.25, 1000)
+    electricity_capacity = sum(
+        float(asset["capacity_value"]) * (1000 if asset.get("capacity_unit") == "MW" else 1)
+        for asset in electricity_assets
+    ) if electricity_assets else max(electricity_demand * 1.25, 1000)
     water_capacity = sum(float(a["capacity_value"]) for a in water_assets) if water_assets else max(water_demand * 1.25, 100000)
     electricity_util = electricity_demand / max(electricity_capacity, 1)
     water_util = water_demand / max(water_capacity, 1)

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.geospatial.osm_importer import import_osm_area
+from app.geospatial.osm_importer import OsmImportError, import_osm_area
 from app.geospatial.virtual_city import generate_virtual_city
 
 router = APIRouter(prefix="/geospatial", tags=["geospatial"])
@@ -35,6 +35,8 @@ async def generate_virtual(req: VirtualCityRequest) -> dict:
 async def import_osm(req: OsmImportRequest) -> dict:
     try:
         return import_osm_area(req.north, req.south, req.east, req.west)
+    except OsmImportError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

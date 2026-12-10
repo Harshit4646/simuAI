@@ -43,4 +43,4 @@ Focused Python checks during implementation also passed: geospatial importer and
 - OSM retrieval is mocked in tests; availability, tagging coverage, and actual imported counts from Overpass were not verified.
 - Current live DB is empty, so live city ownership, spatial persistence, infrastructure CRUD, and traffic simulation are not verified in this run.
 - Existing Postgres volumes do not rerun `/docker-entrypoint-initdb.d` scripts. Apply migrations through the repository migration runner when upgrading an existing deployment.
-- 3D Cesium rendering was not tested; the source currently renders simple building boxes, not full building footprints or calibrated terrain.
+- The standalone React Three Fiber renderer now builds meshes from persisted road/building geometries and uses a flat local ground surface. Automated mesh/projection checks pass; browser interactions and live database persistence are not yet verified.

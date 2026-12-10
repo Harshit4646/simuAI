@@ -5,6 +5,7 @@ from shapely.geometry import MultiPolygon, Polygon
 from fastapi.testclient import TestClient
 from app.main import app
 from app.geospatial.virtual_city import generate_virtual_city
+from app.geospatial.osm_importer import OsmImportError, _call_with_overpass_retry
 
 client = TestClient(app)
 
@@ -61,6 +62,47 @@ def test_osm_import_with_mocked_osmnx():
     assert len(data["roads"]) == 1
     assert data["osm_attribution"] == "© OpenStreetMap contributors (ODbL)"
     assert data["buildings"] == []
+
+
+def test_osmnx_retry_succeeds_after_timeout():
+    operation = __import__("builtins").iter([TimeoutError("timed out"), {"ok": True}])
+
+    def flaky_operation():
+        value = next(operation)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    with patch("app.geospatial.osm_importer.sleep", return_value=None):
+        result = _call_with_overpass_retry(flaky_operation)
+
+    assert result == {"ok": True}
+
+
+def test_osmnx_retry_rejects_malformed_response():
+    def malformed_operation():
+        raise ValueError("unexpected XML parse response")
+
+    with patch("app.geospatial.osm_importer.sleep", return_value=None):
+        try:
+            _call_with_overpass_retry(malformed_operation)
+            assert False, "Malformed OSM response should raise"
+        except OsmImportError as exc:
+            assert "Malformed or unsupported OSM response" in str(exc)
+
+
+def test_osmnx_retry_exhaustion_returns_clear_error():
+    def unavailable_operation():
+        raise TimeoutError("gateway timeout")
+
+    with patch("app.geospatial.osm_importer.sleep", return_value=None):
+        try:
+            _call_with_overpass_retry(unavailable_operation)
+            assert False, "Unavailable OSM should raise"
+        except OsmImportError as exc:
+            assert "temporarily unavailable" in str(exc)
+            assert "overpass-api.de" in str(exc)
+            assert "gateway timeout" in str(exc)
 
 
 def test_osm_import_persists_bounded_building_footprints():

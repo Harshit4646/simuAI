@@ -1,10 +1,49 @@
-from typing import Any
+from time import sleep
+from typing import Any, Callable
 import osmnx as ox
 from app.config import settings
 
 
-MAX_BBOX_SPAN_DEG = 0.05  # ~5.5 km max span to prevent unbounded Overpass queries
+MAX_BBOX_SPAN_DEG = 0.02  # ~2.2 km max span to keep Overpass requests bounded
 MAX_IMPORTED_BUILDINGS = 1000
+OVERPASS_ENDPOINTS = (
+    "https://overpass-api.de/api",
+    "https://overpass.kumi.systems/api",
+    "https://overpass.private.coffee/api",
+)
+OSM_REQUEST_TIMEOUT_SECONDS = 45
+OSM_REQUEST_ATTEMPTS = 2
+
+
+class OsmImportError(RuntimeError):
+    pass
+
+
+def _call_with_overpass_retry(operation: Callable[[], Any]) -> Any:
+    last_error: Exception | None = None
+    for endpoint_index, endpoint in enumerate(OVERPASS_ENDPOINTS):
+        ox.settings.overpass_url = f"{endpoint}/"
+        ox.settings.requests_timeout = OSM_REQUEST_TIMEOUT_SECONDS
+        for attempt in range(OSM_REQUEST_ATTEMPTS):
+            try:
+                return operation()
+            except (TimeoutError, ConnectionError, OSError) as exc:
+                last_error = exc
+            except Exception as exc:
+                text = str(exc).lower()
+                if any(marker in text for marker in ("timeout", "timed out", "gateway", "502", "503", "504", "429", "banned")):
+                    last_error = exc
+                else:
+                    raise OsmImportError(f"Malformed or unsupported OSM response: {exc}") from exc
+            if attempt + 1 < OSM_REQUEST_ATTEMPTS:
+                sleep(0.25 * (2 ** attempt))
+        if endpoint_index + 1 < len(OVERPASS_ENDPOINTS):
+            sleep(0.5 * (2 ** endpoint_index))
+    endpoint_names = ", ".join(OVERPASS_ENDPOINTS)
+    raise OsmImportError(
+        f"OpenStreetMap/Overpass is temporarily unavailable after retrying {len(OVERPASS_ENDPOINTS)} endpoints "
+        f"({endpoint_names}). Last error: {last_error}"
+    )
 
 
 def _present(value: Any) -> bool:
@@ -69,7 +108,9 @@ def import_osm_area(north: float, south: float, east: float, west: float) -> dic
 
     # OSMnx v2 expects bbox=(west, south, east, north)
     bbox = (west, south, east, north)
-    graph = ox.graph_from_bbox(bbox=bbox, network_type="drive", simplify=True)
+    graph = _call_with_overpass_retry(
+        lambda: ox.graph_from_bbox(bbox=bbox, network_type="drive", simplify=True)
+    )
 
     intersections: list[dict[str, Any]] = []
     node_id_to_index: dict[Any, int] = {}
@@ -115,9 +156,11 @@ def import_osm_area(north: float, south: float, east: float, west: float) -> dic
         })
 
     # Fetch buildings and facilities together to keep the bounded OSM query count low.
-    features = ox.features_from_bbox(
-        bbox=bbox,
-        tags={"building": True, "amenity": ["hospital", "school", "fire_station", "police"]},
+    features = _call_with_overpass_retry(
+        lambda: ox.features_from_bbox(
+            bbox=bbox,
+            tags={"building": True, "amenity": ["hospital", "school", "fire_station", "police"]},
+        )
     )
 
     buildings: list[dict[str, Any]] = []

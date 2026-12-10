@@ -1,16 +1,16 @@
 # SimuCity AI — Development Status
 
-Last Updated: 2026-12-08
+Last Updated: 2026-12-10
 
 ## Phase 1–5 Audit Update (2026-12-08)
 
 - The original project Master Prompt was not present in the repository or available in the conversation content. This audit therefore records evidence against the phase descriptions and concrete requirements already documented here; it cannot certify compliance with an unavailable source specification.
-- Current live health probes succeeded for the backend, PostgreSQL/PostGIS, and Python simulation service. A read-only count at 12:34 UTC found **0 cities, 0 buildings, 0 roads, and 0 facilities** in the connected database. No live city-creation verification was possible without leaving test records behind.
+- Current live health probes succeeded for the backend, PostgreSQL/PostGIS, and Python simulation service. The connected development database contains the existing Delhi OSM city; the observed inventory was 588 buildings, 648 roads, 342 intersections, and 6 facilities. Temporary verification fixtures created during this work were removed. A recent generic `New road` with two linked endpoint intersections was preserved because its ownership/intent could not be established.
 - OSM city import previously returned `buildings: []`. The bounded OSM features query now includes buildings and returns tagged polygon footprints, estimated/known height metadata, centroids, and supported facilities. Mocked importer and backend persistence-path regression tests pass; a live Overpass import and database persistence check remain outstanding.
 - Traffic signal timing previously received road-ID-keyed metrics while looking up intersection IDs, so it optimized against zero demand. The engine now aggregates adjacent road volume and queues by intersection before optimization; a focused regression test passes.
 - Ownerless seeded/shared cities were allowed by city APIs but rejected by infrastructure and simulation routes. Those routes now consistently allow authenticated access to ownerless shared cities while continuing to restrict owned cities. Scenario reads/writes, parent scenarios, and simulation scenario selection now enforce city ownership and same-city membership. Public registration now assigns the least-privileged `viewer` role; elevated roles must be assigned by an administrator.
 - Docker review found the frontend image ignored the runtime `VITE_*` settings and had no API/WebSocket proxy, while Postgres mounted a schema wrapper whose relative include target was unavailable in the container. Compose now initializes a fresh database from ordered migrations and Nginx proxies `/api` and Socket.IO to the backend. Compose syntax is verified; a fresh-volume container startup has not been run.
-- **Latest automated verification**: backend 20 tests passed and TypeScript build passed; frontend 8 tests passed and production build passed; Python 16 tests passed. `docker compose config --quiet` passed, the frontend container image built, and `nginx -t` passed. Frontend build retains its existing large-chunk warning; Python tests emit a Starlette/httpx deprecation warning.
+- **Latest automated verification (2026-12-10)**: backend 28 tests passed and TypeScript build passed; frontend 15 tests passed and production build passed; Python 22 tests passed. The frontend build retains its large-chunk warning; Python tests emit a Starlette/httpx deprecation warning.
 - **Dependency audit**: production-only npm audits report one high-severity backend Zod advisory and three high-severity frontend `ws` dependency advisories. No forced major dependency upgrade was made; see [docs/TESTING_REPORT.md](./docs/TESTING_REPORT.md).
 - Detailed scope, statuses, and limitations are recorded in [docs/MASTER_PROMPT_COMPLIANCE.md](./docs/MASTER_PROMPT_COMPLIANCE.md) and [docs/TESTING_REPORT.md](./docs/TESTING_REPORT.md).
 
@@ -26,7 +26,7 @@ Last Updated: 2026-12-08
 | Phase 6 | Energy & Accessibility | **Pending** | Not started; Phase 5 was the stopping point. |
 | Phase 7 | Multi-Agent AI | **Pending** | Not started in this development pass. |
 | Phase 8 | Scenario Engine | **Pending** | Not started in this development pass. |
-| Phase 9 | 3D Visualization (CesiumJS) | **Pending** | Not started in this development pass. |
+| Phase 9 | Standalone 3D City Editor (React Three Fiber/Three.js) | **Implemented; browser and database CRUD partially verified** | Cesium/Ion and external 3D map/terrain services removed. Live Chromium rendered saved PostGIS city data without external requests; editor facility create/edit and road API geometry/property persistence were verified. Transform-gizmo manipulation and simulations against edited rows remain unverified. |
 | Phase 10 | Reports & Finalization | **Pending** | Not started in this development pass. |
 
 ---
@@ -38,7 +38,7 @@ Last Updated: 2026-12-08
   - Added `GET /api/cities/:id/statistics`, returning database counts for buildings, roads, and facilities filtered by `city_id` after the existing city ownership check.
   - Added live infrastructure counts to the city details panel; an empty city's count displays as zero.
   - Added backend API/repository and frontend regression coverage for generated counts, city scoping, ownership, and empty cities.
-- **Prior live verification**: Generated a temporary virtual city requesting 7 buildings; PostgreSQL contained 7 matching `buildings.city_id` rows and the statistics API returned `{ buildings: 7, roads: 12, facilities: 9 }`. The verification city was deleted afterward. At that time, OSM import did not include buildings; the latest audit fixes that omission and adds mocked regression tests. Current live database is empty.
+- **Prior live verification**: Generated a temporary virtual city requesting 7 buildings; PostgreSQL contained 7 matching `buildings.city_id` rows and the statistics API returned `{ buildings: 7, roads: 12, facilities: 9 }`. The verification city was deleted afterward. At that time, OSM import did not include buildings; the latest audit fixes that omission and adds mocked regression tests. The current development database contains the existing Delhi OSM city and its saved infrastructure.
 - **Tests/build**: Backend: 17 tests passed and TypeScript build succeeded. Frontend: 8 tests passed and production build succeeded (existing large-bundle-size warning remains).
 
 ---
@@ -65,7 +65,7 @@ Last Updated: 2026-12-08
   - The [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/) was checked: the map uses the exact HTTPS endpoint, visible attribution, normal interactive viewport loading, and does not add prefetching or no-cache behavior.
   - Browser-policy diagnosis: the app had no explicit referrer directive, but no restrictive directive was present. A real Chromium session against the built Vite preview loaded the map and its visible tile images; all 16 tile requests sent the app-origin `Referer`, no tile request sent `Cache-Control: no-cache` or `Pragma`, and all 16 responses were PNG images with HTTP 200 rendered by the browser. Vite now explicitly sends `Referrer-Policy: strict-origin-when-cross-origin`, and `index.html` declares the same policy for static builds.
   - The reported block message was not reproduced against the built preview. The repository's browser requests comply; if it persists in the forwarded Codespaces browser, the forwarded browser's actual tile request/response must be inspected to determine whether an upstream proxy or client policy is changing it.
-  - Historical verification found a seeded demo city and complete map layers. Current live database has zero cities and infrastructure records; the seed migration is configured for fresh database initialization but was not rerun on the existing volume.
+  - Historical verification found a seeded demo city and complete map layers. The current live development database contains Delhi OSM infrastructure; the seed migration remains configured for fresh database initialization.
   - Backend health: database, PostGIS, and Python service reachable.
   - Socket.IO: live WebSocket handshake succeeded.
 - **Test verification**:

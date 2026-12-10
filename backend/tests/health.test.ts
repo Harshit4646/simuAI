@@ -21,6 +21,10 @@ vi.mock('../src/services/simulationClient', () => ({
 describe('Health API', () => {
   const app = createApp();
 
+  it('configures Express to trust one reverse-proxy hop', () => {
+    expect(app.get('trust proxy')).toBe(1);
+  });
+
   it('GET / returns service metadata', async () => {
     const res = await request(app).get('/');
     expect(res.status).toBe(200);

@@ -121,7 +121,7 @@ export function Map2DPage() {
     [mapData]
   );
   const selectedCity = cities.find((city) => city.id === selectedCityId);
-  const canEditSelectedCity = canWrite && selectedCity?.city_type === 'virtual';
+  const canEditSelectedCity = canWrite && Boolean(selectedCity);
 
   return (
     <div className="space-y-4">
@@ -182,9 +182,6 @@ export function Map2DPage() {
               <PlusCircle className="h-4 w-4" />
               {addMode ? 'Click Map to Place Hospital' : 'Add Hospital'}
             </button>
-          )}
-          {canWrite && selectedCity?.city_type === 'real_osm' && (
-            <span className="text-amber-300">Imported OpenStreetMap features are read-only.</span>
           )}
         </div>
       </div>

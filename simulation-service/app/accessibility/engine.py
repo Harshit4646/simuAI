@@ -21,7 +21,7 @@ def run_accessibility(payload: dict) -> dict:
             graph.add_edge(b, a, weight=length / (speed * 1000 / 3600))
 
     intersections = payload.get("intersections", [])
-    facility_types = ("hospital", "school", "fire_station", "police_station", "park", "transit_stop")
+    facility_types = ("hospital", "school", "college", "fire_station", "police_station", "park", "transit_stop", "bus_station")
     coverage = {}
     underserved = []
     intersection_lookup = {str(i["id"]): i for i in intersections}

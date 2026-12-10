@@ -2,6 +2,14 @@ from __future__ import annotations
 
 import networkx as nx
 
+ROAD_SPEED_CAPS_KMH = {
+    "highway": 130,
+    "arterial": 80,
+    "secondary": 60,
+    "residential": 40,
+    "service": 25,
+}
+
 
 def build_road_graph(payload: dict) -> nx.DiGraph:
     roads = payload.get("roads", [])
@@ -12,14 +20,20 @@ def build_road_graph(payload: dict) -> nx.DiGraph:
     for road in roads:
         if road.get("status") != "open" or str(road["id"]) in closed:
             continue
+        road_class = str(road.get("road_class", "secondary"))
+        if road_class == "pedestrian":
+            continue
         from_id = str(road.get("from_intersection_id"))
         to_id = str(road.get("to_intersection_id"))
         if not from_id or not to_id or from_id == "None" or to_id == "None":
             continue
         length = max(float(road.get("length_meters", 100)), 1)
-        speed = max(float(road.get("speed_limit_kmh", 50)), 5)
-        capacity = max(float(road.get("capacity_vph", 1200)), 1)
         lanes = max(int(road.get("lanes", 2)), 1)
+        speed = max(5, min(
+            float(road.get("speed_limit_kmh", 50)),
+            ROAD_SPEED_CAPS_KMH.get(road_class, 60),
+        ))
+        capacity = max(float(road.get("capacity_vph", 600 * lanes)), 1)
         graph.add_edge(
             from_id,
             to_id,
@@ -28,6 +42,7 @@ def build_road_graph(payload: dict) -> nx.DiGraph:
             length=length,
             speed=speed,
             lanes=lanes,
+            road_class=road_class,
             travel_seconds=length / (speed * 1000 / 3600),
             vehicles=0,
         )
@@ -40,6 +55,7 @@ def build_road_graph(payload: dict) -> nx.DiGraph:
                 length=length,
                 speed=speed,
                 lanes=lanes,
+                road_class=road_class,
                 travel_seconds=length / (speed * 1000 / 3600),
                 vehicles=0,
             )

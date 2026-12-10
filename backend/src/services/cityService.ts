@@ -240,9 +240,6 @@ export async function addFeatureToCityService(
   const existing = await findCityById(cityId);
   if (!existing) throw new ApiError(404, 'City not found');
   assertCityAccess(existing, userId, role);
-  if (existing.city_type === 'real_osm') {
-    throw new ApiError(403, 'Imported OpenStreetMap infrastructure is read-only');
-  }
 
   if (input.featureType === 'facility') {
     return addFacilityToCity(cityId, input);

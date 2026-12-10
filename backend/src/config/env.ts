@@ -22,7 +22,7 @@ export const env = {
   jwtSecret: process.env.JWT_SECRET || 'dev-insecure-jwt-secret-change-before-production',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   simulationServiceUrl: process.env.SIMULATION_SERVICE_URL || 'http://localhost:8000',
-  simulationTimeoutMs: Number(process.env.SIMULATION_TIMEOUT_MS || 30000),
+  simulationTimeoutMs: Number(process.env.SIMULATION_TIMEOUT_MS || 120000),
   buildingFloorHeightMeters,
   rateLimitWindowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000),
   rateLimitMax: Number(process.env.RATE_LIMIT_MAX || 300),

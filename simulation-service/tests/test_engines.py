@@ -33,6 +33,18 @@ def test_utility_engine_calculates_electricity_and_water():
     assert result["water"]["total_demand_liters"] > 0
 
 
+def test_power_station_capacity_uses_saved_mw_units():
+    result = run_utility_simulation({
+        "buildings": [{"id": "b1", "category": "residential", "estimated_occupants": 10,
+                       "energy_profile": "standard", "zone_id": "z1"}],
+        "utility_assets": [{"asset_type": "power_station", "capacity_value": 2, "capacity_unit": "MW"}],
+        "hour_of_day": 18,
+    })
+
+    assert result["electricity"]["capacity_kwh"] == 2000
+    assert result["electricity"]["overloaded"] is False
+
+
 def test_accessibility_engine_uses_network_paths():
     result = run_accessibility({
         "roads": [{"from_intersection_id": "n1", "to_intersection_id": "n2",
@@ -86,6 +98,45 @@ def test_traffic_graph_closes_roads_and_reports_disconnected_nodes():
     graph = build_road_graph(payload)
     assert graph.number_of_nodes() == 3
     assert graph.number_of_edges() == 0
+
+
+def test_traffic_graph_uses_road_class_speed_caps_and_excludes_pedestrian_links():
+    graph = build_road_graph({
+        "roads": [
+            {"id": "highway", "from_intersection_id": "a", "to_intersection_id": "b",
+             "status": "open", "road_class": "highway", "speed_limit_kmh": 160,
+             "capacity_vph": 1000, "lanes": 4, "is_one_way": True},
+            {"id": "residential", "from_intersection_id": "b", "to_intersection_id": "c",
+             "status": "open", "road_class": "residential", "speed_limit_kmh": 80,
+             "capacity_vph": 400, "lanes": 2, "is_one_way": False},
+            {"id": "pedestrian", "from_intersection_id": "c", "to_intersection_id": "d",
+             "status": "open", "road_class": "pedestrian", "speed_limit_kmh": 10,
+             "capacity_vph": 300, "lanes": 1, "is_one_way": False},
+        ],
+    })
+
+    assert graph["a"]["b"]["speed"] == 130
+    assert graph["b"]["c"]["speed"] == 40
+    assert graph.has_edge("b", "a") is False
+    assert graph.has_edge("c", "d") is False
+
+
+def test_accessibility_reports_coverage_for_colleges_and_bus_stations():
+    result = run_accessibility({
+        "roads": [{"from_intersection_id": "a", "to_intersection_id": "b",
+                   "status": "open", "length_meters": 100, "speed_limit_kmh": 30}],
+        "facilities": [
+            {"facility_type": "college", "status": "active", "nearest_intersection_id": "b"},
+            {"facility_type": "bus_station", "status": "active", "nearest_intersection_id": "b"},
+        ],
+        "buildings": [{"estimated_occupants": 20}],
+        "intersections": [{"id": "a"}, {"id": "b"}],
+        "zones": [],
+    })
+
+    coverage = result["summary"]["facility_coverage"]
+    assert coverage["college"]["facility_count"] == 1
+    assert coverage["bus_station"]["facility_count"] == 1
 
 
 def test_traffic_engine_vehicle_movement_metrics_and_timeline():

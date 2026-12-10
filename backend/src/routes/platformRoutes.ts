@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { PoolClient } from 'pg';
 import { authenticateJWT, requirePermission } from '../middleware/authMiddleware';
 import { pool } from '../config/database';
 import { env } from '../config/env';
@@ -16,6 +17,7 @@ import {
 import { createTrafficSimulationSchema } from '../validators/trafficValidators';
 
 const router = Router();
+const ROAD_ENDPOINT_SNAP_METERS = 15;
 router.use((req: any, res, next) => {
   if (/^\/(infrastructure|roads|intersections|buildings|facilities|utilities|traffic-signals|traffic|scenarios|simulations|recommendations)(\/|$)/.test(req.path)) {
     return authenticateJWT(req, res, next);
@@ -35,10 +37,7 @@ async function ensureCityOwner(cityId: string, userId: string, role: string) {
 }
 
 async function ensureCityWritable(cityId: string, userId: string, role: string) {
-  const city = await ensureCityOwner(cityId, userId, role);
-  if (city.city_type === 'real_osm') {
-    throw new ApiError(403, 'Imported OpenStreetMap infrastructure is read-only');
-  }
+  await ensureCityOwner(cityId, userId, role);
 }
 
 async function ensureEntityOwner(table: string, id: string, userId: string, role: string) {
@@ -58,9 +57,6 @@ async function ensureEntityOwner(table: string, id: string, userId: string, role
     [id, role, userId]
   );
   if (!result.rows[0]) throw new ApiError(404, 'Infrastructure asset not found or access denied');
-  if (result.rows[0].city_type === 'real_osm') {
-    throw new ApiError(403, 'Imported OpenStreetMap infrastructure is read-only');
-  }
 }
 
 async function ensureScenarioOwner(scenarioId: string, userId: string, role: string) {
@@ -81,13 +77,72 @@ async function ensureScenarioInCity(scenarioId: string, cityId: string, userId: 
   if (!result.rows[0]) throw new ApiError(404, 'Scenario not found in this city');
 }
 
+async function resolveRoadEndpoint(
+  client: PoolClient,
+  cityId: string,
+  position: [number, number]
+): Promise<{ id: string; lng: number; lat: number }> {
+  const [lng, lat] = position;
+  await client.query(
+    'SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))',
+    [cityId, `${lng.toFixed(5)},${lat.toFixed(5)}`]
+  );
+  const existing = await client.query<{ id: string; lng: number; lat: number }>(
+    `SELECT id, ST_X(geom) AS lng, ST_Y(geom) AS lat
+     FROM intersections
+     WHERE city_id=$1 AND ST_DWithin(
+       geom::geography,
+       ST_SetSRID(ST_MakePoint($2,$3),4326)::geography,
+       $4
+     )
+     ORDER BY ST_Distance(geom::geography, ST_SetSRID(ST_MakePoint($2,$3),4326)::geography)
+     LIMIT 1`,
+    [cityId, lng, lat, ROAD_ENDPOINT_SNAP_METERS]
+  );
+  if (existing.rows[0]) return existing.rows[0];
+  const created = await client.query<{ id: string; lng: number; lat: number }>(
+    `INSERT INTO intersections (city_id, name, geom)
+     VALUES ($1, 'Road endpoint', ST_SetSRID(ST_MakePoint($2,$3),4326))
+     RETURNING id, ST_X(geom) AS lng, ST_Y(geom) AS lat`,
+    [cityId, lng, lat]
+  );
+  return created.rows[0];
+}
+
+async function connectRoadGeometry(
+  client: PoolClient,
+  cityId: string,
+  coordinates: [number, number][]
+): Promise<{ coordinates: [number, number][]; fromId: string; toId: string; lengthMeters: number }> {
+  const normalized = coordinates.map(([lng, lat]) => [lng, lat] as [number, number]);
+  const [start, end] = await Promise.all([
+    resolveRoadEndpoint(client, cityId, normalized[0]),
+    resolveRoadEndpoint(client, cityId, normalized[normalized.length - 1]),
+  ]);
+  normalized[0] = [start.lng, start.lat];
+  normalized[normalized.length - 1] = [end.lng, end.lat];
+  const geometry = JSON.stringify({ type: 'LineString', coordinates: normalized });
+  const length = await client.query<{ length_meters: number }>(
+    'SELECT ST_Length(ST_SetSRID(ST_GeomFromGeoJSON($1),4326)::geography) AS length_meters',
+    [geometry]
+  );
+  return {
+    coordinates: normalized,
+    fromId: start.id,
+    toId: end.id,
+    lengthMeters: Number(length.rows[0].length_meters),
+  };
+}
+
 router.get('/infrastructure/:cityId', requirePermission('cities:read'), async (req: any, res, next) => {
   try {
     await ensureCityOwner(req.params.cityId, req.user.id, req.user.role);
     const [roads, intersections, buildings, facilities, utilities, signals] = await Promise.all([
-      pool.query(`SELECT id, name, road_class, lanes, speed_limit_kmh, capacity_vph, length_meters, is_one_way, status,
+      pool.query(`SELECT id, from_intersection_id, to_intersection_id, name, road_class, lanes, speed_limit_kmh,
+                         capacity_vph, length_meters, is_one_way, road_width_meters, sidewalks, has_median, surface_type, status,
                          ST_AsGeoJSON(geom)::json AS geom FROM roads WHERE city_id=$1`, [req.params.cityId]),
       pool.query(`SELECT id, external_node_id, name, intersection_type, has_signal,
+                         rotation_degrees, scale_x, scale_y, scale_z,
                          ST_Y(geom) AS lat, ST_X(geom) AS lng FROM intersections WHERE city_id=$1`, [req.params.cityId]),
       pool.query(`SELECT id, zone_id, name, category, floors, height_meters, height_is_estimated,
                          footprint_is_estimated, estimated_occupants, energy_profile,
@@ -95,9 +150,11 @@ router.get('/infrastructure/:cityId', requirePermission('cities:read'), async (r
                          ST_AsGeoJSON(footprint)::json AS footprint
                   FROM buildings WHERE city_id=$1`, [req.params.cityId]),
       pool.query(`SELECT id, zone_id, name, facility_type, capacity, service_radius_meters, status,
+                         rotation_degrees, scale_x, scale_y, scale_z,
                          nearest_intersection_id, ST_Y(geom) AS lat, ST_X(geom) AS lng
                   FROM facilities WHERE city_id=$1`, [req.params.cityId]),
       pool.query(`SELECT id, zone_id, name, asset_type, capacity_value, capacity_unit, status,
+                         rotation_degrees, scale_x, scale_y, scale_z,
                          ST_Y(geom) AS lat, ST_X(geom) AS lng FROM utility_assets WHERE city_id=$1`, [req.params.cityId]),
       pool.query(`SELECT id, intersection_id, cycle_seconds, green_ns_seconds, green_ew_seconds, yellow_seconds, is_adaptive, status
                   FROM traffic_signals WHERE city_id=$1`, [req.params.cityId]),
@@ -108,36 +165,71 @@ router.get('/infrastructure/:cityId', requirePermission('cities:read'), async (r
 });
 
 router.post('/roads', requirePermission('cities:write'), validateBody(createRoadSchema), async (req: any, res, next) => {
+  let client: PoolClient | undefined;
   try {
     await ensureCityWritable(req.body.cityId, req.user.id, req.user.role);
     const b = req.body;
-    const result = await pool.query(
-      `INSERT INTO roads (city_id, name, road_class, lanes, speed_limit_kmh, capacity_vph, length_meters, is_one_way, status, geom)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,ST_SetSRID(ST_GeomFromGeoJSON($10),4326))
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const connected = await connectRoadGeometry(client, b.cityId, b.coordinates);
+    const result = await client.query(
+      `INSERT INTO roads (city_id, from_intersection_id, to_intersection_id, name, road_class, lanes,
+        speed_limit_kmh, capacity_vph, length_meters, is_one_way, road_width_meters, sidewalks, has_median,
+        surface_type, status, geom)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
+        ST_SetSRID(ST_GeomFromGeoJSON($16),4326))
        RETURNING *`,
-      [b.cityId,b.name,b.roadClass||'secondary',b.lanes||2,b.speedLimit||50,b.capacity||1200,b.length||100,b.oneWay||false,b.status||'open',
-       JSON.stringify({type:'LineString',coordinates:b.coordinates})]
+      [b.cityId, connected.fromId, connected.toId, b.name, b.roadClass, b.lanes, b.speedLimit, b.capacity,
+       connected.lengthMeters, b.oneWay, b.roadWidthMeters, b.sidewalks, b.hasMedian, b.surfaceType, b.status,
+       JSON.stringify({ type: 'LineString', coordinates: connected.coordinates })]
     );
+    await client.query('COMMIT');
     res.status(201).json({ success:true, data:{road:result.rows[0]} });
-  } catch (err) { next(err); }
+  } catch (err) {
+    await client?.query('ROLLBACK').catch(() => {});
+    next(err);
+  } finally {
+    client?.release();
+  }
 });
 
 router.patch('/roads/:id', requirePermission('cities:write'), validateBody(updateRoadSchema), async (req: any, res, next) => {
+  let client: PoolClient | undefined;
   try {
     const b=req.body;
     await ensureEntityOwner('roads', req.params.id, req.user.id, req.user.role);
-    const result=await pool.query(
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const road = await client.query<{ city_id: string }>('SELECT city_id FROM roads WHERE id=$1 FOR UPDATE', [req.params.id]);
+    if (!road.rows[0]) throw new ApiError(404, 'Road not found');
+    const connected = b.coordinates
+      ? await connectRoadGeometry(client, road.rows[0].city_id, b.coordinates)
+      : null;
+    const result=await client.query(
       `UPDATE roads SET name=COALESCE($2,name), road_class=COALESCE($3,road_class), lanes=COALESCE($4,lanes),
        speed_limit_kmh=COALESCE($5,speed_limit_kmh), capacity_vph=COALESCE($6,capacity_vph),
-       length_meters=COALESCE($7,length_meters), status=COALESCE($8,status),
-       geom=CASE WHEN $9::boolean THEN ST_SetSRID(ST_GeomFromGeoJSON($10),4326) ELSE geom END
+       is_one_way=COALESCE($8,is_one_way),
+       road_width_meters=COALESCE($9,road_width_meters), sidewalks=COALESCE($10,sidewalks),
+       has_median=COALESCE($11,has_median), surface_type=COALESCE($12,surface_type),
+       status=COALESCE($13,status),
+       from_intersection_id=CASE WHEN $14::boolean THEN $15 ELSE from_intersection_id END,
+       to_intersection_id=CASE WHEN $14::boolean THEN $16 ELSE to_intersection_id END,
+       length_meters=CASE WHEN $14::boolean THEN $17 ELSE COALESCE($7,length_meters) END,
+       geom=CASE WHEN $14::boolean THEN ST_SetSRID(ST_GeomFromGeoJSON($18),4326) ELSE geom END
        WHERE id=$1 RETURNING *`,
-      [req.params.id,b.name,b.roadClass,b.lanes,b.speedLimit,b.capacity,b.length,b.status,
-       b.coordinates !== undefined, b.coordinates ? JSON.stringify({ type: 'LineString', coordinates: b.coordinates }) : null]
+      [req.params.id,b.name,b.roadClass,b.lanes,b.speedLimit,b.capacity,b.length,b.oneWay,b.roadWidthMeters,
+       b.sidewalks,b.hasMedian,b.surfaceType,b.status,Boolean(connected),connected?.fromId,connected?.toId,
+       connected?.lengthMeters,connected ? JSON.stringify({type:'LineString',coordinates:connected.coordinates}) : null]
     );
     if(!result.rows[0]) throw new ApiError(404, 'Road not found');
+    await client.query('COMMIT');
     res.json({success:true,data:{road:result.rows[0]}});
-  } catch(err){next(err);}
+  } catch(err){
+    await client?.query('ROLLBACK').catch(() => {});
+    next(err);
+  } finally {
+    client?.release();
+  }
 });
 
 router.delete('/roads/:id', requirePermission('cities:write'), async(req:any,res,next)=>{
@@ -156,8 +248,12 @@ router.patch('/intersections/:id', requirePermission('cities:write'), validateBo
  try{await ensureEntityOwner('intersections',req.params.id,req.user.id,req.user.role);const b=req.body;
  const r=await pool.query(`UPDATE intersections SET name=COALESCE($2,name),external_node_id=COALESCE($3,external_node_id),
   intersection_type=COALESCE($4,intersection_type),has_signal=COALESCE($5,has_signal),
-  geom=CASE WHEN $6::boolean THEN ST_SetSRID(ST_MakePoint($7,$8),4326) ELSE geom END WHERE id=$1 RETURNING *`,
-  [req.params.id,b.name,b.externalNodeId,b.intersectionType,b.hasSignal,b.lat!==undefined||b.lng!==undefined,b.lng,b.lat]);
+  geom=CASE WHEN $6::boolean THEN ST_SetSRID(ST_MakePoint($7,$8),4326) ELSE geom END,
+  rotation_degrees=COALESCE($9,rotation_degrees),scale_x=COALESCE($10,scale_x),
+  scale_y=COALESCE($11,scale_y),scale_z=COALESCE($12,scale_z)
+  WHERE id=$1 RETURNING *`,
+  [req.params.id,b.name,b.externalNodeId,b.intersectionType,b.hasSignal,b.lat!==undefined||b.lng!==undefined,b.lng,b.lat,
+   b.rotationDegrees,b.scaleX,b.scaleY,b.scaleZ]);
  if(!r.rows[0])throw new ApiError(404,'Intersection not found');res.json({success:true,data:{intersection:r.rows[0]}});}catch(err){next(err);}
 });
 
@@ -205,17 +301,22 @@ router.delete('/buildings/:id', requirePermission('cities:write'), async(req:any
 
 router.post('/facilities', requirePermission('cities:write'), validateBody(createFacilitySchema), async (req:any,res,next)=>{
  try{await ensureCityWritable(req.body.cityId,req.user.id,req.user.role);const b=req.body;
-  const r=await pool.query(`INSERT INTO facilities(city_id,name,facility_type,capacity,service_radius_meters,status,geom)
-   VALUES($1,$2,$3,$4,$5,$6,ST_SetSRID(ST_MakePoint($7,$8),4326)) RETURNING *`,
-   [b.cityId,b.name,b.facilityType,b.capacity||100,b.radius||2000,b.status||'active',b.lng,b.lat]);
+  const r=await pool.query(`INSERT INTO facilities(city_id,name,facility_type,capacity,service_radius_meters,status,
+   rotation_degrees,scale_x,scale_y,scale_z,geom)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,ST_SetSRID(ST_MakePoint($11,$12),4326)) RETURNING *`,
+   [b.cityId,b.name,b.facilityType,b.capacity,b.radius,b.status,b.rotationDegrees,b.scaleX,b.scaleY,b.scaleZ,b.lng,b.lat]);
   res.status(201).json({success:true,data:{facility:r.rows[0]}}); }catch(err){next(err);}
 });
 
 router.patch('/facilities/:id', requirePermission('cities:write'), validateBody(updateFacilitySchema), async(req:any,res,next)=>{
  try{await ensureEntityOwner('facilities',req.params.id,req.user.id,req.user.role);const b=req.body;const r=await pool.query(`UPDATE facilities SET name=COALESCE($2,name),facility_type=COALESCE($3,facility_type),
   capacity=COALESCE($4,capacity),service_radius_meters=COALESCE($5,service_radius_meters),status=COALESCE($6,status),
-  geom=CASE WHEN $7::boolean THEN ST_SetSRID(ST_MakePoint($8,$9),4326) ELSE geom END WHERE id=$1 RETURNING *`,
-  [req.params.id,b.name,b.facilityType,b.capacity,b.radius,b.status,b.lat!==undefined||b.lng!==undefined,b.lng,b.lat]);if(!r.rows[0])throw new ApiError(404,'Facility not found');res.json({success:true,data:{facility:r.rows[0]}});}catch(err){next(err);}
+  geom=CASE WHEN $7::boolean THEN ST_SetSRID(ST_MakePoint($8,$9),4326) ELSE geom END,
+  rotation_degrees=COALESCE($10,rotation_degrees),scale_x=COALESCE($11,scale_x),
+  scale_y=COALESCE($12,scale_y),scale_z=COALESCE($13,scale_z)
+  WHERE id=$1 RETURNING *`,
+  [req.params.id,b.name,b.facilityType,b.capacity,b.radius,b.status,b.lat!==undefined||b.lng!==undefined,b.lng,b.lat,
+   b.rotationDegrees,b.scaleX,b.scaleY,b.scaleZ]);if(!r.rows[0])throw new ApiError(404,'Facility not found');res.json({success:true,data:{facility:r.rows[0]}});}catch(err){next(err);}
 });
 
 router.delete('/facilities/:id', requirePermission('cities:write'), async(req:any,res,next)=>{
@@ -224,9 +325,10 @@ router.delete('/facilities/:id', requirePermission('cities:write'), async(req:an
 
 router.post('/utilities', requirePermission('cities:write'), validateBody(createUtilitySchema), async(req:any,res,next)=>{
  try{await ensureCityWritable(req.body.cityId,req.user.id,req.user.role);const b=req.body;
- const r=await pool.query(`INSERT INTO utility_assets(city_id,name,asset_type,capacity_value,capacity_unit,status,geom)
-  VALUES($1,$2,$3,$4,$5,$6,ST_SetSRID(ST_MakePoint($7,$8),4326)) RETURNING *`,
-  [b.cityId,b.name,b.assetType,b.capacityValue,b.capacityUnit,b.status,b.lng,b.lat]);
+ const r=await pool.query(`INSERT INTO utility_assets(city_id,name,asset_type,capacity_value,capacity_unit,status,
+  rotation_degrees,scale_x,scale_y,scale_z,geom)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,ST_SetSRID(ST_MakePoint($11,$12),4326)) RETURNING *`,
+  [b.cityId,b.name,b.assetType,b.capacityValue,b.capacityUnit,b.status,b.rotationDegrees,b.scaleX,b.scaleY,b.scaleZ,b.lng,b.lat]);
  res.status(201).json({success:true,data:{utility:r.rows[0]}});}catch(err){next(err);}
 });
 
@@ -234,8 +336,12 @@ router.patch('/utilities/:id', requirePermission('cities:write'), validateBody(u
  try{await ensureEntityOwner('utility_assets',req.params.id,req.user.id,req.user.role);const b=req.body;
  const r=await pool.query(`UPDATE utility_assets SET name=COALESCE($2,name),asset_type=COALESCE($3,asset_type),
   capacity_value=COALESCE($4,capacity_value),capacity_unit=COALESCE($5,capacity_unit),status=COALESCE($6,status),
-  geom=CASE WHEN $7::boolean THEN ST_SetSRID(ST_MakePoint($8,$9),4326) ELSE geom END WHERE id=$1 RETURNING *`,
-  [req.params.id,b.name,b.assetType,b.capacityValue,b.capacityUnit,b.status,b.lat!==undefined||b.lng!==undefined,b.lng,b.lat]);
+  geom=CASE WHEN $7::boolean THEN ST_SetSRID(ST_MakePoint($8,$9),4326) ELSE geom END,
+  rotation_degrees=COALESCE($10,rotation_degrees),scale_x=COALESCE($11,scale_x),
+  scale_y=COALESCE($12,scale_y),scale_z=COALESCE($13,scale_z)
+  WHERE id=$1 RETURNING *`,
+  [req.params.id,b.name,b.assetType,b.capacityValue,b.capacityUnit,b.status,b.lat!==undefined||b.lng!==undefined,b.lng,b.lat,
+   b.rotationDegrees,b.scaleX,b.scaleY,b.scaleZ]);
  if(!r.rows[0])throw new ApiError(404,'Utility asset not found');res.json({success:true,data:{utility:r.rows[0]}});}catch(err){next(err);}
 });
 
@@ -306,7 +412,7 @@ router.post('/traffic/simulations', requirePermission('simulations:run'), valida
    try{
     await client.query(`UPDATE simulation_runs SET status='running' WHERE id=$1`,[runId]);
     const [roads,intersections,signals,scenarioChanges]=await Promise.all([
-     client.query(`SELECT id,from_intersection_id,to_intersection_id,name,status,length_meters,speed_limit_kmh,
+     client.query(`SELECT id,from_intersection_id,to_intersection_id,name,status,road_class,length_meters,speed_limit_kmh,
       capacity_vph,is_one_way,lanes FROM roads WHERE city_id=$1`,[req.body.cityId]),
      client.query(`SELECT id,external_node_id,name,intersection_type,has_signal FROM intersections WHERE city_id=$1`,[req.body.cityId]),
      client.query(`SELECT id,intersection_id,cycle_seconds,green_ns_seconds,green_ew_seconds,yellow_seconds,is_adaptive,status
@@ -394,6 +500,56 @@ router.get('/traffic/simulations/run/:runId', requirePermission('cities:read'), 
  }catch(err){next(err);}
 });
 
+ router.post('/simulations/:domain/:cityId', requirePermission('simulations:run'), async(req:any,res,next)=>{
+  const domain=req.params.domain;
+  if(!['energy','water','accessibility'].includes(domain)) throw new ApiError(404,'Simulation domain not found');
+  try{
+   await ensureCityOwner(req.params.cityId,req.user.id,req.user.role);
+   const client=await pool.connect();
+   try{
+    await client.query('BEGIN');
+    const run=await client.query(`INSERT INTO simulation_runs(city_id,triggered_by,simulation_type,status,parameters,assumptions,started_at)
+     VALUES($1,$2,$3,'running',$4,$5,NOW()) RETURNING *`,
+     [req.params.cityId,req.user.id,domain==='water'?'water':domain,
+      JSON.stringify(req.body?.parameters||{}),
+      JSON.stringify({dataType:'deterministic-model',domain,notRealWorldValidation:true})]);
+    let response;
+    if(domain==='accessibility'){
+     const [roads,intersections,buildings,facilities,zones]=await Promise.all([
+      client.query(`SELECT id,from_intersection_id,to_intersection_id,status,road_class,length_meters,speed_limit_kmh,is_one_way FROM roads WHERE city_id=$1`,[req.params.cityId]),
+      client.query(`SELECT id FROM intersections WHERE city_id=$1`,[req.params.cityId]),
+      client.query(`SELECT id,estimated_occupants,ST_Y(centroid) lat,ST_X(centroid) lng FROM buildings WHERE city_id=$1`,[req.params.cityId]),
+      client.query(`SELECT id,facility_type,status,nearest_intersection_id FROM facilities WHERE city_id=$1`,[req.params.cityId]),
+      client.query(`SELECT id,population_estimate FROM city_zones WHERE city_id=$1`,[req.params.cityId]),
+     ]);
+     response=await simulationHttpClient.post('/simulations/accessibility',{
+      roads:roads.rows,intersections:intersections.rows,buildings:buildings.rows,facilities:facilities.rows,zones:zones.rows,
+      threshold_minutes:req.body?.parameters?.thresholdMinutes||15,
+     });
+    }else{
+     const [buildings,utilities]=await Promise.all([
+      client.query(`SELECT id,category,estimated_occupants,energy_profile,zone_id FROM buildings WHERE city_id=$1`,[req.params.cityId]),
+      client.query(`SELECT id,asset_type,capacity_value,capacity_unit FROM utility_assets WHERE city_id=$1`,[req.params.cityId]),
+     ]);
+     response=await simulationHttpClient.post('/simulations/energy',{
+      buildings:buildings.rows,utility_assets:utilities.rows,hour_of_day:req.body?.parameters?.hourOfDay||18,
+     });
+    }
+    await client.query(`INSERT INTO simulation_results(simulation_run_id,domain,summary_metrics,detailed_metrics,spatial_overlays)
+     VALUES($1,$2,$3,$4,$5)`,
+     [run.rows[0].id,domain,JSON.stringify(response.data.summary||response.data),
+      JSON.stringify(response.data.detailed||response.data),
+      JSON.stringify(response.data.spatial_overlays||{})]);
+    await client.query(`UPDATE simulation_runs SET status='completed',completed_at=NOW(),duration_ms=GREATEST(1,FLOOR(EXTRACT(EPOCH FROM (NOW()-started_at))*1000)::int) WHERE id=$1`,[run.rows[0].id]);
+    await client.query('COMMIT');
+    res.status(201).json({success:true,data:{run:run.rows[0],result:response.data}});
+   }catch(err){
+    await client.query('ROLLBACK').catch(()=>{});
+    throw err;
+   }finally{client.release();}
+  }catch(err){next(err);}
+ });
+
 router.post('/simulations/run', requirePermission('simulations:run'), async(req:any,res,next)=>{
  const client=await pool.connect();
  try{
@@ -405,11 +561,11 @@ router.post('/simulations/run', requirePermission('simulations:run'), async(req:
    VALUES($1,$2,$3,$4,'running',$5,$6,NOW()) RETURNING *`,
    [b.cityId,b.scenarioId||null,req.user.id,b.type||'full_suite',JSON.stringify(b.parameters||{}),JSON.stringify(b.assumptions||{})]);
   const [roads,intersections,buildings,facilities,utilities,zones,scenarioChanges]=await Promise.all([
-   client.query(`SELECT r.id,r.from_intersection_id,r.to_intersection_id,r.status,r.length_meters,r.speed_limit_kmh,r.capacity_vph,r.is_one_way FROM roads r WHERE r.city_id=$1`,[b.cityId]),
+   client.query(`SELECT r.id,r.from_intersection_id,r.to_intersection_id,r.status,r.road_class,r.length_meters,r.speed_limit_kmh,r.capacity_vph,r.is_one_way,r.lanes FROM roads r WHERE r.city_id=$1`,[b.cityId]),
    client.query(`SELECT id FROM intersections WHERE city_id=$1`,[b.cityId]),
    client.query(`SELECT id,zone_id,category,estimated_occupants,energy_profile,ST_Y(centroid) lat,ST_X(centroid) lng FROM buildings WHERE city_id=$1`,[b.cityId]),
    client.query(`SELECT id,facility_type,status,nearest_intersection_id FROM facilities WHERE city_id=$1`,[b.cityId]),
-   client.query(`SELECT id,asset_type,capacity_value FROM utility_assets WHERE city_id=$1`,[b.cityId]),
+   client.query(`SELECT id,asset_type,capacity_value,capacity_unit FROM utility_assets WHERE city_id=$1`,[b.cityId]),
    client.query(`SELECT id,population_estimate FROM city_zones WHERE city_id=$1`,[b.cityId]),
    b.scenarioId
      ? client.query(`SELECT target_entity_type,target_entity_id,action_type,change_payload FROM scenario_changes WHERE scenario_id=$1 ORDER BY applied_order,created_at`,[b.scenarioId])
@@ -419,6 +575,27 @@ router.post('/simulations/run', requirePermission('simulations:run'), async(req:
   for(const change of scenarioChanges.rows){
     if(change.target_entity_type==='road' && change.action_type==='close' && change.target_entity_id) closedRoadIds.add(change.target_entity_id);
     if(change.target_entity_type==='road' && change.action_type==='reopen' && change.target_entity_id) closedRoadIds.delete(change.target_entity_id);
+    if(change.target_entity_type==='road' && change.action_type==='update' && change.target_entity_id){
+      const road=roads.rows.find((item:any)=>item.id===change.target_entity_id);
+      if(road){
+        const payload=change.change_payload||{};
+        if(payload.capacityVph!==undefined) road.capacity_vph=Number(payload.capacityVph);
+        if(payload.speedLimit!==undefined) road.speed_limit_kmh=Number(payload.speedLimit);
+        if(payload.lanes!==undefined) road.lanes=Number(payload.lanes);
+        if(payload.status!==undefined) road.status=String(payload.status);
+      }
+    }
+    if(change.target_entity_type==='facility' && change.action_type==='delete' && change.target_entity_id){
+      facilities.rows=facilities.rows.filter((item:any)=>item.id!==change.target_entity_id);
+    }
+    if(change.target_entity_type==='building' && change.action_type==='update' && change.target_entity_id){
+      const building=buildings.rows.find((item:any)=>item.id===change.target_entity_id);
+      if(building){
+        const payload=change.change_payload||{};
+        if(payload.energyProfile!==undefined) building.energy_profile=String(payload.energyProfile);
+        if(payload.estimatedOccupants!==undefined) building.estimated_occupants=Number(payload.estimatedOccupants);
+      }
+    }
   }
   for(const change of scenarioChanges.rows){
     if(change.target_entity_type==='facility' && change.action_type==='create'){

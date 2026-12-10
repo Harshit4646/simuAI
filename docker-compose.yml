@@ -64,7 +64,6 @@ services:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
         VITE_SOCKET_URL: ${VITE_SOCKET_URL:-}
         VITE_MAP_TILE_URL: ${VITE_MAP_TILE_URL:-https://tile.openstreetmap.org/{z}/{x}/{y}.png}
-        VITE_CESIUM_ION_TOKEN: ${VITE_CESIUM_ION_TOKEN:-}
         VITE_BUILDING_FLOOR_HEIGHT_METERS: ${BUILDING_FLOOR_HEIGHT_METERS:-3.4}
     container_name: simucity-frontend
     restart: unless-stopped

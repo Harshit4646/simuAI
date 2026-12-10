@@ -6,7 +6,8 @@ export async function getInfrastructure(cityId: string) {
 }
 
 export async function createFacility(payload: {
-  cityId: string; name: string; facilityType: string; capacity: number; radius: number; lat: number; lng: number;
+  cityId: string; name: string; facilityType: string; capacity: number; radius: number; status: string;
+  scaleX: number; scaleY: number; scaleZ: number; lat: number; lng: number;
 }) {
   const { data } = await apiClient.post('/facilities', payload);
   return data.data.facility;
@@ -51,7 +52,8 @@ export async function deleteBuilding(id: string) {
 }
 
 export async function createUtility(payload: {
-  cityId: string; name: string; assetType: string; capacityValue: number; capacityUnit: string; status: string; lat: number; lng: number;
+  cityId: string; name: string; assetType: string; capacityValue: number; capacityUnit: string; status: string;
+  scaleX: number; scaleY: number; scaleZ: number; lat: number; lng: number;
 }) {
   const { data } = await apiClient.post('/utilities', payload);
   return data.data.utility;
@@ -71,13 +73,18 @@ export async function createTrafficSignal(payload: {
   const { data } = await apiClient.post('/traffic-signals', payload);
   return data.data.signal;
 }
+export async function updateTrafficSignal(id: string, payload: Record<string, unknown>) {
+  const { data } = await apiClient.patch(`/traffic-signals/${id}`, payload);
+  return data.data.signal;
+}
 export async function deleteTrafficSignal(id: string) {
   await apiClient.delete(`/traffic-signals/${id}`);
 }
 
 export async function createRoad(payload: {
   cityId: string; name: string; roadClass: string; lanes: number; speedLimit: number; capacity: number;
-  length: number; oneWay: boolean; status: string; coordinates: number[][];
+  length: number; oneWay: boolean; roadWidthMeters: number; sidewalks: boolean; hasMedian: boolean;
+  surfaceType: string; status: string; coordinates: number[][];
 }) {
   const { data } = await apiClient.post('/roads', payload);
   return data.data.road;
@@ -122,6 +129,11 @@ export async function listRuns(cityId: string) {
 export async function listRecommendations(cityId: string) {
   const { data } = await apiClient.get(`/recommendations/${cityId}`);
   return data.data.recommendations;
+}
+
+export async function updateRecommendationApproval(id: string, status: 'pending' | 'approved' | 'rejected' | 'applied') {
+  const { data } = await apiClient.patch(`/recommendations/${id}/approval`, { status });
+  return data.data.recommendation;
 }
 
 export async function startTrafficSimulation(payload: {
